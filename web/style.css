@@ -73,6 +73,9 @@ h1 {
 .meta b { color: var(--text); font-weight: 600; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
 .meta b.pin { cursor: pointer; border-bottom: 1px dashed var(--text-dim); }
 .spaced { margin-top: var(--sp-3); }
+/* A quality cost said before an action (Merge's unpacked inputs): brighter than
+   `.sub` so it isn't read past, but not a colour — amber is the main button's. */
+.caution { color: var(--text); }
 
 .card {
   background: var(--ink-700); border: var(--line);

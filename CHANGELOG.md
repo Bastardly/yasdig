@@ -5,6 +5,19 @@ What changed in each release of yasdig. Each release's executables are on the
 
 ## Unreleased
 
+### Added
+
+- **Merge** (Models → Merge, under Convert): make a new model out of two you have, as
+  A1111 and Forge's checkpoint merger does. *Weighted sum* blends A and B; *Add
+  difference* adds what B learned on top of its base model C to A. The help under the
+  form says what each slider position means and why the order of A and B matters. Works
+  on image models, two of one family at a time; quantized files (q8_0, q4_K,
+  fp8) are unpacked to f16 first, with a note on what that costs, and the result can
+  be saved as f16, bf16 or any of Convert's GGUF types. Two SDXL checkpoints merge in
+  about 20 seconds.
+
+### Changed
+
 - VirusTotal's results are no longer shown on yasdig.com's download dialog, in the
   release notes or as a README badge. Every release is still scanned, but a single
   engine's machine-learning guess read as "a trojan" to anyone who didn't know how

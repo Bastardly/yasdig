@@ -27,6 +27,7 @@ import { initVideo, layoutVideoTab } from './video.js';
 import { initAssistants, mountAssistant } from './assistant.js';
 import { initBoard } from './board.js';
 import { initConvert } from './convert.js';
+import { initMerge } from './merge.js';
 import { initSettings, layoutSettingsTab } from './settings.js';
 import { initModels, layoutModelsTab } from './getmodels.js';
 import { initModelSettings } from './modelsettings.js';
@@ -208,6 +209,7 @@ initAssistants();
 // The Video chat's film: its own Video followed, and the Cast panel.
 initBoard();
 initConvert();
+initMerge();
 initModels();
 // After initImage(), because it applies the stored hi-res scale through
 // `setUpFactor`, which addresses a select initImage() fills the options of.

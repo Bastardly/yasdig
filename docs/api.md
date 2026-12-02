@@ -232,7 +232,7 @@ needs a Vulkan device and nothing else.
     "latest_seq": 12, "changed": 31, "notices": [{ "seq": 9, "message": "…" }],
     "progress": { "busy": true, "phase": "sampling", "step": 7, "steps": 20, "rate": "1.23s/it" } }
   ```
-  `kind` is `generate`, `img2img`, `refine`, `hires`, `video`, `enlarge` or `convert`;
+  `kind` is `generate`, `img2img`, `refine`, `hires`, `video`, `enlarge`, `convert` or `merge`;
   `total` is `null` for a loop; `state` is `running`, `stopping` or `queued`;
   `skipping` is true while the image in flight is being cancelled by `/jobs/skip`.
   `latest_seq` moves whenever a job publishes an image — fetch it from
@@ -519,6 +519,22 @@ needs a Vulkan device and nothing else.
   flight. The conversion itself queues on the worker: no GPU is involved, but it
   saturates the cores and the disk for minutes and must not do that underneath a render.
   Going through the worker is also what gives it `/progress` and `/cancel` for free.
+- `GET /merge-models` — `{types, files}` for Models → Merge. `types` is what a result can
+  be saved as: `f16` and `bf16`, written by the merge itself, then Convert's quantized
+  types, which sd-cli makes from an f16 stage. `files` is every image model on disk with
+  its `family` (only one family merges), `dtype`, `unpack` (stored as something the merge
+  doesn't read — a q-type, fp8 — so sd-cli unpacks it to f16 first) and `refused` (why it
+  can't be merged: INT8 convrot).
+- `POST /merge` — `{mode, a, b, c, alpha, type, name}`. `mode` is `weighted_sum`
+  (`A + α(B − A)`) or `add_difference` (`A + α(B − C)`, which needs `c`); `alpha` is 0–1;
+  `a`/`b`/`c` are ids `/merge-models` published; `name` is a file name (letters, digits,
+  space, `-_.()+`), written beside A as `.safetensors` (f16/bf16) or `.gguf`. Planned on
+  the connection thread like `/convert` — wrong family, taken name or too little free disk
+  is a 400 at once — then queued as a `merge` job. Answers
+  `{out, bytes, ty, ms, merged, copied, coverage, unpacked}`; `coverage` is the share of
+  A's float weights that had a same-named, same-shaped tensor in B (and C), and under
+  half is refused. Stop works throughout: it kills an sd-cli step, and the merge checks
+  between tensors (`progress.phase` is `merging`, `step`/`steps` in hundreds of MB).
 - `GET /catalog` — the Models tab: `{curl, finished, models_dir, upscaler_dir,
   video_dir, entries, videos, upscalers}`. Each
   entry is a recommended set from `src/catalog.toml` (`id`, `family`, `family_label`,

@@ -1290,6 +1290,41 @@ mappings it is remaking, so the same race can put wrong bytes in the output inst
 aborting, and a silently-wrong 8 GB model is the worst thing this could ship. The price
 is measured: 254 MB of VAE takes 2.07 s serialized against 0.53 s at four threads.
 
+## Merge
+
+**Models → Merge** (Tools, under Convert) makes a new model out of two you have, the way
+A1111 and Forge's *Checkpoint merger* does. Only models of **one family** merge (two
+SDXL checkpoints, two Qwen-Image files); B and C list only A's family. The result is
+written **beside model A** under the name you give, and shows up in Installed and the
+Image tab's model list.
+
+- **Weighted sum**: `A × (1 − α) + B × α`. The slider is how much of B you get: 0 keeps
+  A, 1 is B. Swapping A and B is the same as moving the slider to `1 − α`; the one
+  difference is that whatever only A has — a bundled checkpoint's VAE and text encoders,
+  a tensor B lacks — comes from A unchanged.
+- **Add difference**: `A + α × (B − C)`, where C is the model B was fine-tuned from.
+  `B − C` is what the fine-tune learned (a style, a subject), and A gets α of it. Order
+  matters here: A receives, B gives, C is taken away. A C that isn't really B's base
+  makes the difference mostly noise.
+
+**Quantized inputs are unpacked first.** The merge itself works on f32/f16/bf16. A
+q8_0 or q4_K GGUF, or an fp8 file, is unpacked to f16 by sd-cli (`-M convert`, the
+same dequantizing code that runs the file) into `work/merge/`, merged, and the staged
+copy removed. That can't bring back what quantizing lost, and the panel says so — merge
+from an f16/bf16 original when you have one. Saving the result as a q-type writes an
+f16 stage and quantizes it the way Convert does: q8_0 is close to lossless, lower types
+lose detail. INT8 convrot files are refused (their weights are stored rotated).
+
+**Disk, not RAM, is the cost.** The merge reads a tensor at a time, so memory stays
+small even for a 20B model; but each unpacked input is full f16 (~41 GB for
+Qwen-Image), and the request is refused up front when the disk can't hold the peak.
+Measured on two SDXL checkpoints: 18.5 s for an f16 result (~400 MB/s); with one
+q8_0 input and a q8_0 result, 84 s.
+
+A merge that matches less than half of A's weights in B is refused rather than
+written: that means two layouts of one family (diffusers against original), and the
+"merge" would be A with a few pieces averaged. The result line says how much matched.
+
 ## Postprocessing
 
 Eleven sliders live in the **Adjust** panel of the **Refine & adjust** dialog — click

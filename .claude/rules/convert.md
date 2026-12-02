@@ -3,7 +3,9 @@ paths:
   - "src/convert.rs"
   - "src/foldscale.rs"
   - "src/half.rs"
+  - "src/merge.rs"
   - "web/js/convert.js"
+  - "web/js/merge.js"
 ---
 
 # Convert
@@ -33,3 +35,28 @@ is the first type actually multiplied.
   weight/scale pair is written under a journal.
 - `estimate` transcribes `tensor_should_be_converted` (within 0.01%). The type table
   is served, not copied into the page.
+
+## Merge
+
+**Merge** (`src/merge.rs`, `Engine::merge`, `#panel-gm-merge`, `merge.js`; rail button
+under Convert): weighted sum `A + α(B − A)` or add difference `A + α(B − C)`, native,
+a tensor at a time, into a safetensors beside A. Same family only (`plan`).
+
+- **The merge reads floats only.** Any q-type/fp8 tensor marks the file `unpack`:
+  sd-cli `-M convert --type f16` through the file's own slot into `work/merge/` (a
+  sandbox root), then `foldscale::fold`. A q-type *result* is an f16 stage then
+  sd-cli through **A's** slot. `Cleanup` removes every stage on every exit.
+- **Matched on the name minus `model.diffusion_model.`** (`key`): an unpacked bare
+  DiT gains that prefix. The output keeps A's names. Shapes compare in `ne` order
+  with trailing 1s trimmed (GGUF vs safetensors).
+- **Under `MIN_COVERAGE` (half of A's float elements) is refused**, not written.
+  Half, because a bundled SDXL against a bare UNet matches ~74%.
+- **A 1-D f32 tensor stays f32** (norms/biases), as sd.cpp keeps them.
+- **Stop is native**: `Monitor::begin_native` for the whole job makes `cancel` set the
+  flag when no child is running; `merge_files` polls it between tensors. `begin` (an
+  sd-cli step) clears `cancelled`, so `Engine::merge` checks it before each step.
+- **The disk check is the peak** (`check_space`): unpacked inputs + merged together,
+  then stage + quantized; `same_disk` decides whether they add.
+- **LoRA bake-in is sd-cli's** (not wired yet): `-M convert` with `<lora:…>` tags merges
+  them (`convert_model_in_memory`), but loads the **whole model in RAM** at f16/f32 —
+  a RAM check before offering it on Flux/Qwen-sized models.

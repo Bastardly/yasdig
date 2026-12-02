@@ -1423,6 +1423,9 @@ pub enum Phase {
     /// A voice model reading text aloud ([`crate::llm::LlmRunner::speak`]);
     /// `step`/`steps` count pieces.
     Speaking,
+    /// A model merge running in this process ([`crate::merge`]); `step`/`steps`
+    /// count hundreds of MB written, so the bar moves on a 40 GB result.
+    Merging,
 }
 
 impl Phase {
@@ -1443,6 +1446,7 @@ impl Phase {
             Phase::Reading => "reading",
             Phase::Writing => "writing",
             Phase::Speaking => "speaking",
+            Phase::Merging => "merging",
         }
     }
 }
@@ -1494,6 +1498,10 @@ struct MonitorInner {
     /// waiting for.
     child: Mutex<Option<Child>>,
     cancelled: AtomicBool,
+    /// Work running in this process rather than in a child (a merge): there is
+    /// nothing to kill, so `cancel` sets `cancelled` and the work polls it
+    /// between pieces.
+    native: AtomicBool,
     /// Where sd-cli writes its per-step previews. `None` on a detached
     /// monitor, which then asks for no previews at all — nobody would read them.
     preview: Option<PathBuf>,
@@ -1651,8 +1659,32 @@ impl Monitor {
                 self.0.cancelled.store(true, Ordering::SeqCst);
                 child.kill().is_ok()
             }
+            None if self.0.native.load(Ordering::SeqCst) => {
+                self.0.cancelled.store(true, Ordering::SeqCst);
+                true
+            }
             None => false,
         }
+    }
+
+    /// Start in-process work that reports progress and polls
+    /// [`Monitor::was_cancelled`] — a merge. Clears a stale cancel like `begin`.
+    pub(crate) fn begin_native(&self, label: &str) {
+        self.0.cancelled.store(false, Ordering::SeqCst);
+        self.0.native.store(true, Ordering::SeqCst);
+        self.advance_in(label, Phase::Merging, 0, 0, "");
+    }
+
+    /// End it. Called on every exit, so a later Stop can't flag the next job.
+    pub(crate) fn end_native(&self) {
+        self.0.native.store(false, Ordering::SeqCst);
+        if let Ok(mut p) = self.0.progress.lock() {
+            *p = None;
+        }
+    }
+
+    pub(crate) fn advance_native(&self, label: &str, step: u32, steps: u32, rate: &str) {
+        self.advance_in(label, Phase::Merging, step, steps, rate);
     }
 
     /// The reply the agent is writing for `chat`, or `None` when no turn of

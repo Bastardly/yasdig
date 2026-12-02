@@ -994,6 +994,48 @@
       <button id="cgo" class="btn btn-run btn-block">Convert</button>
     </div>
   </section>
+  <!-- Merge (merge.js, src/merge.rs): two image models into a new file, or
+       three for Add difference. The page picks from what /merge-models
+       offered; the result goes beside model A. The help under the form
+       changes with the mode, and says which way round A and B are. -->
+  <section class="fpanel" id="panel-gm-merge" aria-label="Merge" hidden>
+    <header class="fphead"><b>Merge</b><button type="button" class="fpclose" aria-label="Close Merge">&times;</button></header>
+    <div class="fpbody">
+      <label for="mmode">Method</label>
+      <select id="mmode">
+        <option value="weighted_sum">Weighted sum</option>
+        <option value="add_difference">Add difference</option>
+      </select>
+      <label for="ma">Model A</label>
+      <select id="ma"></select>
+      <label for="mb">Model B</label>
+      <select id="mb"></select>
+      <div id="mcrow" hidden>
+        <label for="mc">Model C — the model B was trained from</label>
+        <select id="mc"></select>
+      </div>
+      <div class="slider">
+        <div class="head"><label for="malpha" id="malphalabel">How much of B</label><span class="val" id="malphaval"></span></div>
+        <input id="malpha" type="range" min="0" max="1" step="0.05" value="0.5">
+      </div>
+      <label for="mtype">Save as</label>
+      <select id="mtype"></select>
+      <label for="mname">File name</label>
+      <input id="mname" type="text" spellcheck="false" autocomplete="off">
+      <p class="sub" id="mhelp"></p>
+      <p class="sub caution" id="mwarn" hidden></p>
+    </div>
+    <div class="fpfoot">
+      <div id="merr" class="err"></div>
+      <div id="mresult"></div>
+      <!-- Stop kills an sd-cli unpack or quantize; between tensors the merge
+           itself checks for it. Nothing half-written is left either way. -->
+      <div class="runstop">
+        <button id="mstop" class="btn btn-danger btn-block" hidden>Stop</button>
+      </div>
+      <button id="mgo" class="btn btn-run btn-block">Merge</button>
+    </div>
+  </section>
   <!-- A panel per family, and one each for upscalers and agent models,
        built by `getmodels.js` from the first `/catalog` and placed after
        this comment. -->

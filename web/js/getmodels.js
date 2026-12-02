@@ -2,6 +2,7 @@ import { $, esc, getJSON, post, rememberFolds } from './dom.js';
 import { floatPanels } from './panels.js';
 import { forget, infoButton } from './notes.js';
 import { loadConvertModels } from './convert.js';
+import { loadMergeModels } from './merge.js';
 import { loadModels } from './image.js';
 import { loadVideoModels } from './video.js';
 import { loadAgents } from './assistant.js';
@@ -178,9 +179,10 @@ function build() {
   $('gmrail').innerHTML = fold('installed', 'Installed',
     inv.map((g) => `<button type="button" class="btn btn-choice railbtn" data-panel="gm-installed-${g.id}">`
       + `<span>${esc(g.title)}</span><span class="meta" data-gmcount="${g.id}"></span></button>`).join(''))
-    // What acts on the files Installed lists: requantizing one, today.
+    // What acts on the files Installed lists: requantizing one, merging two.
     + fold('tools', 'Tools',
-      '<button type="button" class="btn btn-choice railbtn" data-panel="gm-convert"><span>Convert</span></button>')
+      '<button type="button" class="btn btn-choice railbtn" data-panel="gm-convert"><span>Convert</span></button>'
+      + '<button type="button" class="btn btn-choice railbtn" data-panel="gm-merge"><span>Merge</span></button>')
     + gs.map((c) => fold(c.id, c.title,
       c.panels.map((g) => `<button type="button" class="btn btn-choice railbtn" data-panel="gm-${g.id}">`
         + `<span>${esc(g.label)}</span>`
@@ -200,6 +202,7 @@ function build() {
     defs: [
       ...inv.map((g, i) => ({ id: `gm-installed-${g.id}`, open: g.id === 'checkpoints', both: true, stack: i })),
       { id: 'gm-convert', stack: 2 },
+      { id: 'gm-merge', stack: 2 },
       ...gs.flatMap((c) => c.panels.map((g, i) => ({ id: `gm-${g.id}`, open: g.id === first, both: true, stack: 3 + (i % 6) }))),
     ],
   });
@@ -276,9 +279,10 @@ async function deleteItem(id, row) {
 export async function loadInstalled() {
   try {
     installed = await getJSON('/installed');
-    // Convert's list is the same files; a download, a delete or a conversion
-    // moves both.
+    // Convert's and Merge's lists are the same files; a download, a delete,
+    // a conversion or a merge moves them all.
     loadConvertModels();
+    loadMergeModels();
   } catch (e) {
     $('gmerr').textContent = 'Could not list the installed models: ' + e;
     // The family panels still build; Installed has no groups this time.

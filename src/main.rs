@@ -145,6 +145,7 @@ mod inventory;
 mod jobs;
 mod layout;
 mod llm;
+mod merge;
 mod narration;
 mod notes;
 mod pipeline;
@@ -286,6 +287,10 @@ enum Work {
     /// must not do that underneath a render. Going through the worker is also
     /// what gives it `/progress` and `/cancel` for free.
     Convert(convert::Plan),
+    /// Merge two or three image models into a new file ([`merge`]). Queued for
+    /// Convert's reasons: minutes of disk and cores, and sd-cli steps when an
+    /// input is quantized or the result is.
+    Merge(Box<merge::Plan>),
     /// FSR over every frame of a finished clip — GPU work, so it belongs to
     /// the worker even though there is no diffusion in it — or, with `ltx`,
     /// an LTX latent ×2 and refine per shot (sd-cli, so Stop kills it).
@@ -325,6 +330,7 @@ impl Work {
             Work::Run(_)
             | Work::Video(_)
             | Work::Convert(_)
+            | Work::Merge(_)
             | Work::EnlargeClip { .. }
             | Work::ExtendClip(_)
             | Work::Agent { .. }
@@ -704,6 +710,7 @@ fn diffuse(engine: &mut Engine, saver: &pipeline::Display, queue: &Jobs, t: jobs
         Work::Convert(plan) => {
             queue.finish(t.id, engine.convert(&plan).and_then(|r| json_body(&r)))
         }
+        Work::Merge(plan) => queue.finish(t.id, engine.merge(&plan).and_then(|r| json_body(&r))),
         Work::EnlargeClip {
             id,
             upscale,
@@ -1088,6 +1095,8 @@ fn route(
         // without a restart.
         ("GET", "/convert-models") => handle_convert_models(conn, cfg),
         ("POST", "/convert") => handle_convert(conn, cfg, lanes, &req.body),
+        ("GET", "/merge-models") => handle_merge_models(conn, cfg),
+        ("POST", "/merge") => handle_merge(conn, cfg, lanes, &req.body),
         // Filesystem only — one header seek per file in the LoRA dir — so it
         // answers here rather than queueing behind whatever is rendering. Built
         // live for the reason `/models` is: dropping a file into a folder should
@@ -2233,6 +2242,39 @@ fn handle_convert(
             "application/json",
             error_json(&format!("{e:#}")).as_bytes(),
         ),
+    }
+}
+
+/// The Merge panel's list: the image models on disk, each with its family and
+/// whether it has to be unpacked first. Filesystem-only, like Convert's.
+fn handle_merge_models(conn: &mut http::Connection, cfg: &Config) -> Result<()> {
+    match serde_json::to_vec(&merge::listing(cfg)) {
+        Ok(body) => conn.respond(200, "application/json", &body),
+        Err(e) => conn.respond(
+            500,
+            "application/json",
+            error_json(&format!("listing mergeable models: {e}")).as_bytes(),
+        ),
+    }
+}
+
+/// Start a merge. Planned here, like `/convert`: a wrong family, a taken name
+/// or a disk too small for it is a 400 now, not after the queue; and the ids
+/// are checked against the published list, so the page never names a path.
+fn handle_merge(conn: &mut http::Connection, cfg: &Config, lanes: &Lanes, body: &[u8]) -> Result<()> {
+    let Some(req) = parse_json::<merge::Request>(conn, body)? else {
+        return Ok(());
+    };
+    match merge::plan(cfg, &req) {
+        Ok(plan) => {
+            let label = plan
+                .out
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            enqueue_wait(conn, lanes, jobs::Kind::Merge, label, Work::Merge(Box::new(plan)), false, 400)
+        }
+        Err(e) => conn.respond(400, "application/json", error_json(&format!("{e:#}")).as_bytes()),
     }
 }
 

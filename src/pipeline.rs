@@ -783,6 +783,22 @@ pub struct ConvertResult {
     pub folded: usize,
 }
 
+/// What [`Engine::merge`] made.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MergeResult {
+    pub out: PathBuf,
+    pub bytes: u64,
+    pub ty: String,
+    pub ms: u128,
+    /// Tensors combined, and tensors written as A had them.
+    pub merged: usize,
+    pub copied: usize,
+    /// Share of A's float weights that were merged.
+    pub coverage: f64,
+    /// The inputs sd-cli unpacked to f16 first.
+    pub unpacked: Vec<String>,
+}
+
 /// What [`Engine::enlarge_clip`] made: a new version of the clip, and the clip
 /// as it now stands (its `versions` listing the new one).
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1650,6 +1666,111 @@ impl Engine {
             ty: plan.ty.clone(),
             ms: t.elapsed().as_millis(),
             folded: fold.folded,
+        })
+    }
+
+    /// Merge two (three) image models — see [`crate::merge`].
+    ///
+    /// Up to three steps, each stoppable: sd-cli unpacks any quantized input
+    /// to an f16 GGUF under `work/merge/` (scales folded, as Convert does);
+    /// the merge runs here, a tensor at a time; and a quantized result is made
+    /// from the merged f16 by sd-cli through A's slot. Every staged file is
+    /// removed on the way out, whatever happened, and a failed or stopped run
+    /// leaves no result.
+    pub fn merge(&mut self, plan: &crate::merge::Plan) -> Result<MergeResult> {
+        let t = Instant::now();
+        let monitor = self.monitor.clone();
+        // Native for the whole job, so a Stop that lands between two steps
+        // still marks it rather than answering "can't be stopped".
+        monitor.begin_native("merge");
+        struct Cleanup<'a>(Vec<PathBuf>, &'a crate::sd::Monitor);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+                self.1.end_native();
+            }
+        }
+        let mut staged = Cleanup(Vec::new(), &monitor);
+        let check = |m: &crate::sd::Monitor| -> Result<()> {
+            if m.was_cancelled() {
+                bail!("merge {}", crate::sd::CANCELLED);
+            }
+            Ok(())
+        };
+
+        let mut unpacked = Vec::new();
+        let mut path_of = |input: &crate::merge::Input, staged: &mut Cleanup| -> Result<PathBuf> {
+            let Some(u) = &input.unpack else {
+                return Ok(input.path.clone());
+            };
+            check(&monitor)?;
+            staged.0.push(u.out.clone());
+            SdRunner::watched(&self.cfg, &monitor)
+                .convert(u)
+                .with_context(|| format!("unpacking {} to f16", input.file))?;
+            crate::foldscale::fold(&u.out).context("folding the fp8 scales into the unpacked copy")?;
+            unpacked.push(input.file.clone());
+            Ok(u.out.clone())
+        };
+        let a = path_of(&plan.a, &mut staged)?;
+        let b = path_of(&plan.b, &mut staged)?;
+        let c = plan.c.as_ref().map(|c| path_of(c, &mut staged)).transpose()?;
+        check(&monitor)?;
+        // `begin` inside each unpack cleared the progress line; put ours back.
+        monitor.begin_native("merge");
+
+        struct Watch<'a>(&'a crate::sd::Monitor);
+        impl crate::merge::Watch for Watch<'_> {
+            fn progress(&self, done: u64, total: u64, rate: f64) {
+                let step = |b: u64| (b / 100_000_000) as u32;
+                self.0.advance_native("merge", step(done), step(total).max(1), &format!("{:.0} MB/s", rate / 1e6));
+            }
+            fn stopped(&self) -> bool {
+                self.0.was_cancelled()
+            }
+        }
+        let stage = plan.quantize.as_ref().map(|q| q.source.clone());
+        let merged_to = stage.clone().unwrap_or_else(|| plan.out.clone());
+        if let Some(s) = &stage {
+            staged.0.push(s.clone());
+        }
+        let report = crate::merge::merge_files(
+            &a,
+            &b,
+            c.as_deref(),
+            plan.mode,
+            plan.alpha,
+            crate::merge::stage_type(plan),
+            &merged_to,
+            &plan.note,
+            &Watch(&monitor),
+        )?;
+        // The unpacked inputs aren't needed any more; free the disk before a
+        // quantize writes the result beside them.
+        for p in staged.0.iter().filter(|p| Some(*p) != stage.as_ref()) {
+            let _ = std::fs::remove_file(p);
+        }
+        if let Some(q) = &plan.quantize {
+            check(&monitor)?;
+            if let Err(e) = SdRunner::watched(&self.cfg, &monitor).convert(q) {
+                let _ = std::fs::remove_file(&plan.out);
+                return Err(e.context(format!("quantizing the merged model to {}", plan.ty)));
+            }
+        }
+        let bytes = std::fs::metadata(&plan.out)
+            .with_context(|| format!("the merge reported success but wrote nothing to {}", plan.out.display()))?
+            .len();
+        Ok(MergeResult {
+            out: plan.out.clone(),
+            bytes,
+            ty: plan.ty.clone(),
+            ms: t.elapsed().as_millis(),
+            merged: report.merged,
+            copied: report.copied,
+            coverage: report.coverage,
+            unpacked,
         })
     }
 

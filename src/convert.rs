@@ -354,7 +354,7 @@ fn group_of(slot: Slot, image_side: bool) -> &'static str {
 /// By bytes rather than by tensor count, because a checkpoint has thousands of
 /// tiny f32 norm scales and a few hundred enormous quantized matrices, and it is
 /// the matrices that decide what the file is.
-fn dominant_dtype(t: &Tensors) -> String {
+pub(crate) fn dominant_dtype(t: &Tensors) -> String {
     let mut by_type: std::collections::BTreeMap<&str, f64> = Default::default();
     for tensor in &t.tensors {
         *by_type.entry(tensor.dtype.as_str()).or_default() +=
@@ -380,7 +380,7 @@ fn dominant_dtype(t: &Tensors) -> String {
 /// never `components`: a bundled SDXL with a VAE picked has components too,
 /// and converting it through `--diffusion-model` would prefix names that
 /// already carry it.
-fn image_slot(p: &crate::config::Profile) -> (Slot, String) {
+pub(crate) fn image_slot(p: &crate::config::Profile) -> (Slot, String) {
     if p.is_bundled() {
         (Slot::Checkpoint, "image checkpoint".to_string())
     } else {

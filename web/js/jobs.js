@@ -52,7 +52,7 @@ export const queueChanged = observable(null);
 // What the dialog calls each kind of job. The server's names are the keys.
 const KINDS = {
   generate: 'Generate', img2img: 'Image to image', refine: 'Refine', hires: 'Hi-res', redraw: 'Refine area', upscale: 'Upscale', edit: 'Edit', extend: 'Extend',
-  video: 'Video', enlarge: 'Enlarge frames', convert: 'Convert', agent: 'Agent', cast: 'Cast', enhance: 'Enhance',
+  video: 'Video', enlarge: 'Enlarge frames', convert: 'Convert', merge: 'Merge', agent: 'Agent', cast: 'Cast', enhance: 'Enhance',
 };
 const isRun = (j) => j.kind === 'generate' || j.kind === 'img2img';
 
@@ -106,7 +106,7 @@ function progressText() {
   // not worth rendering as '0/0'.
   // The agent's driver reads its prompt in chunks and writes in tokens
   // (`sd::Phase::Reading`/`Writing`); its loading is a percentage.
-  const PHASE = { loading: 'Loading weights', reading: 'Reading', writing: 'Writing', sampling: 'Step' };
+  const PHASE = { loading: 'Loading weights', reading: 'Reading', writing: 'Writing', sampling: 'Step', merging: 'Merging' };
   if (p.busy && p.steps) {
     parts.push(p.phase === 'writing' ? `Writing · ${p.step} piece${p.step === 1 ? '' : 's'}`
       // A narration's voice, a piece of the words at a time (`sd::Phase::Speaking`).

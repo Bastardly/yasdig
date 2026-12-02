@@ -53,6 +53,7 @@ pub enum Kind {
     Video,
     Enlarge,
     Convert,
+    Merge,
     /// One leg of an agent chat (`crate::agent`): a turn, the pictures of a
     /// round, a pass — a step at a time, giving way between steps as a loop
     /// does, until the chat has nothing next.
