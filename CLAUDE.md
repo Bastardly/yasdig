@@ -50,6 +50,10 @@ only (today: `specs/assistant.md`). Read it before changing how that feature beh
 ✅ is the person's word and ❓ is an inference; a code/spec disagreement is raised,
 never silently fixed either way (`specs/README.md`).
 
+## Shared mind
+This workspace is connected to the user's shared mind (MCP server "mind").
+- Mind project for this workspace: "Yasdig" 
+
 ## Where the traps are
 
 Each `.claude/rules/*.md` loads by itself when a file its `paths:` names is read or
