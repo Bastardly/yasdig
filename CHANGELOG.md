@@ -3,7 +3,7 @@
 What changed in each release of yasdig. Each release's executables are on the
 [Releases page](https://github.com/Bastardly/yasdig/releases).
 
-## Unreleased
+## 0.15.0 — 2026-12-03
 
 ### Added
 
@@ -14,8 +14,8 @@ What changed in each release of yasdig. Each release's executables are on the
   LoRAs merged into its weights, so a LoRA you always use (a house style, a turbo
   LoRA) no longer has to be picked, and costs nothing when the model loads or at
   each step. It reads the model a piece at a time, as Stream from SSD does, so it
-  peaks at a few GB whatever the model's size (Krea 2: 5.9 GB). The result can be saved as any type Merge
-  offers.
+  peaks at a few GB whatever the model's size (Krea 2: 5.9 GB). The result can be
+  saved as any type Merge offers.
 - **ComfyUI INT8 models convert, merge and bake.** Files like Comfy-Org's
   `*_int8_convrot` releases used to be refused. yasdig now unpacks them itself: it
   undoes the rotation they are stored with, which brings back the original weights
