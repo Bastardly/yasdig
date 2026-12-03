@@ -58,7 +58,7 @@ shaders; after that an unchanged sd.cpp costs nothing. A debug build (`cargo bui
 `cargo test`) builds sd-cli too but doesn't embed it, so tests stay quick.
 
 `build.rs` also applies the patches in `patches/stable-diffusion.cpp/` to the clone
-(today one: LTX enlarging an existing clip). A patch already in is skipped; one that
+(today two: LTX enlarging an existing clip, and baking LoRAs a piece at a time). A patch already in is skipped; one that
 no longer fits the checkout stops the build with its name.
 
 To update sd.cpp, `git -C stable-diffusion.cpp pull && git -C stable-diffusion.cpp

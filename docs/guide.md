@@ -1252,6 +1252,17 @@ into the compute graph for every linear layer in the model
 to `q4_K` is not a downgrade from fp8; it is the first entry in that list the backend
 can actually multiply.
 
+**ComfyUI INT8 files** (`int8_tensorwise`, usually with `convrot`, such as Comfy-Org's
+`*_int8_convrot` releases) are something sd-cli's converter can't read, so yasdig
+unpacks them itself first (`src/int8rot.rs`): each weight times its per-row scale, then
+the rotation undone. That rotation is a fixed Hadamard transform, its own inverse
+(sd.cpp's `docs/guides/int8_convrot.md`), so the weights come back exactly, up to the
+INT8 rounding already in the file. The f16 copy is a stage in `work/merge/` (25.6 GB
+for Krea 2) and sd-cli converts that. A q8_0 copy keeps what INT8 kept at about the
+same size. Measured on a Krea 2 INT8 (13.1 GB): q8_0 in 2 min 27 s, matching an
+independent numpy un-rotation to within q8_0's rounding. Packed 4-bit files
+(`asym_w4a8_int8`, `convrot_w4a4`) are another layout and are refused.
+
 The list of files comes from the same header scan that finds models, which matters for
 more than convenience: `-M convert` takes **a separate flag per component** and prefixes
 every tensor name according to which one you used — `--diffusion-model` prepends
@@ -1313,7 +1324,9 @@ same dequantizing code that runs the file) into `work/merge/`, merged, and the s
 copy removed. That can't bring back what quantizing lost, and the panel says so — merge
 from an f16/bf16 original when you have one. Saving the result as a q-type writes an
 f16 stage and quantizes it the way Convert does: q8_0 is close to lossless, lower types
-lose detail. INT8 convrot files are refused (their weights are stored rotated).
+lose detail. A ComfyUI INT8 file is unpacked by yasdig itself, as Convert does it
+(scaled, its rotation undone); packed 4-bit ones are refused. The panel lists a
+refused file greyed out, with the reason.
 
 **Disk, not RAM, is the cost.** The merge reads a tensor at a time, so memory stays
 small even for a 20B model; but each unpacked input is full f16 (~41 GB for
@@ -1324,6 +1337,29 @@ q8_0 input and a q8_0 result, 84 s.
 A merge that matches less than half of A's weights in B is refused rather than
 written: that means two layouts of one family (diffusers against original), and the
 "merge" would be A with a few pieces averaged. The result line says how much matched.
+
+### Bake in LoRAs
+
+The third method writes a copy of **one** model with LoRAs merged into its weights, at
+the strengths you give, so it runs as a plain model: nothing to pick on the Image tab,
+and no LoRA work when it loads or at each step. It suits a LoRA you always use: a house
+style, a turbo LoRA. The picker is the Image tab's, kept to the model's family. Don't
+pick the same LoRAs on the baked model again, or they count twice; and a baked turbo
+LoRA still wants its steps and CFG, which you set in the model's per-model settings
+(the panel names them).
+
+sd-cli does it (`-M convert` with the `<lora:…>` tags), so the LoRA is matched to the
+weights exactly as a render matches it, and sd.cpp's own "only some tensors applied"
+or "skipped" counts come back on the result line.
+
+**It reads the model a piece at a time**, as *Stream from SSD* does for a render:
+about 2 GB of weights is read, has the LoRAs merged in and is written before the
+next, so memory stays at a few GB whatever the model's size. An INT8 model is
+unpacked first, as for Convert. The bake writes the model's own float type (bf16 stays
+bf16), and a q-type result is quantized from that afterwards. If even that memory
+isn't free, the request is refused up front with the numbers. Measured: SDXL (f16,
+6.9 GB) with one LoRA in 15 s, peaking at 2.7 GB; Krea 2 q8_0 (24 GB at f16) in 52 s,
+peaking at 5.9 GB.
 
 ## Postprocessing
 

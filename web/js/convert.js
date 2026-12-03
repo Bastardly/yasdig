@@ -1,7 +1,7 @@
 import { $, esc, getJSON, post } from './dom.js';
 import { setBusy, setIdle, cancelRun } from './busy.js';
 import { soonJobs } from './jobs.js';
-import { loadInstalled } from './getmodels.js';
+import { filesWritten } from './getmodels.js';
 
 // ---- Convert ----------------------------------------------------------------
 //
@@ -104,8 +104,8 @@ async function startConvert() {
       `${esc(r.out)}<br>${gb(r.source_bytes)} → <b>${gb(r.bytes)}</b>${esc(off)}<br>` +
       (r.folded ? `Folded ${r.folded} fp8 scales into their weights.<br>` : '') +
       `It is in Installed, beside the original.</div>`;
-    // Installed lists it, and reloads this list too.
-    loadInstalled();
+    // Installed lists it (and reloads this list), as do the Image and Video tabs.
+    filesWritten();
   } catch (e) {
     const msg = String(e.message || e);
     $('cerr').textContent = msg.includes('cancelled by request')

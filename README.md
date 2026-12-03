@@ -193,7 +193,8 @@ it serves; delete from there, and keep a note on any model behind its blue *i*.
 - **Convert** (on the Models tab): shrink a model to GGUF (q8, q4 and others) so it
   fits your card.
 - **Merge** (on the Models tab): blend two models of one family into a new one, by a
-  weighted sum or by adding what a fine-tune learned to another model.
+  weighted sum or by adding what a fine-tune learned to another model; or bake LoRAs
+  into a copy of a model, so one you always use is part of it.
 - **Cast:** characters, places and props saved under a name, with their look in words,
   a picture (a turnaround sheet for a character) and a voice. Name them in a prompt, a
   clip's shots or a film.

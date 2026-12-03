@@ -137,6 +137,7 @@ mod downloads;
 mod edits;
 mod foldscale;
 mod half;
+mod int8rot;
 mod fsr;
 mod h3prompt;
 mod home;
@@ -291,6 +292,8 @@ enum Work {
     /// Convert's reasons: minutes of disk and cores, and sd-cli steps when an
     /// input is quantized or the result is.
     Merge(Box<merge::Plan>),
+    /// LoRAs baked into a copy of a model ([`merge::BakePlan`]), for Merge's reasons.
+    Bake(Box<merge::BakePlan>),
     /// FSR over every frame of a finished clip — GPU work, so it belongs to
     /// the worker even though there is no diffusion in it — or, with `ltx`,
     /// an LTX latent ×2 and refine per shot (sd-cli, so Stop kills it).
@@ -331,6 +334,7 @@ impl Work {
             | Work::Video(_)
             | Work::Convert(_)
             | Work::Merge(_)
+            | Work::Bake(_)
             | Work::EnlargeClip { .. }
             | Work::ExtendClip(_)
             | Work::Agent { .. }
@@ -711,6 +715,7 @@ fn diffuse(engine: &mut Engine, saver: &pipeline::Display, queue: &Jobs, t: jobs
             queue.finish(t.id, engine.convert(&plan).and_then(|r| json_body(&r)))
         }
         Work::Merge(plan) => queue.finish(t.id, engine.merge(&plan).and_then(|r| json_body(&r))),
+        Work::Bake(plan) => queue.finish(t.id, engine.bake(&plan).and_then(|r| json_body(&r))),
         Work::EnlargeClip {
             id,
             upscale,
@@ -1097,6 +1102,7 @@ fn route(
         ("POST", "/convert") => handle_convert(conn, cfg, lanes, &req.body),
         ("GET", "/merge-models") => handle_merge_models(conn, cfg),
         ("POST", "/merge") => handle_merge(conn, cfg, lanes, &req.body),
+        ("POST", "/bake") => handle_bake(conn, cfg, lanes, &req.body),
         // Filesystem only — one header seek per file in the LoRA dir — so it
         // answers here rather than queueing behind whatever is rendering. Built
         // live for the reason `/models` is: dropping a file into a folder should
@@ -2273,6 +2279,25 @@ fn handle_merge(conn: &mut http::Connection, cfg: &Config, lanes: &Lanes, body: 
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             enqueue_wait(conn, lanes, jobs::Kind::Merge, label, Work::Merge(Box::new(plan)), false, 400)
+        }
+        Err(e) => conn.respond(400, "application/json", error_json(&format!("{e:#}")).as_bytes()),
+    }
+}
+
+/// Start a LoRA bake. Planned here, like `/merge`: a LoRA for another family,
+/// a taken name, or a model too big for the RAM is a 400 now.
+fn handle_bake(conn: &mut http::Connection, cfg: &Config, lanes: &Lanes, body: &[u8]) -> Result<()> {
+    let Some(req) = parse_json::<merge::BakeRequest>(conn, body)? else {
+        return Ok(());
+    };
+    match merge::plan_bake(cfg, &req) {
+        Ok(plan) => {
+            let label = plan
+                .out
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            enqueue_wait(conn, lanes, jobs::Kind::Bake, label, Work::Bake(Box::new(plan)), false, 400)
         }
         Err(e) => conn.respond(400, "application/json", error_json(&format!("{e:#}")).as_bytes()),
     }

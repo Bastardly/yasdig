@@ -1005,16 +1005,26 @@
       <select id="mmode">
         <option value="weighted_sum">Weighted sum</option>
         <option value="add_difference">Add difference</option>
+        <option value="bake">Bake in LoRAs</option>
       </select>
-      <label for="ma">Model A</label>
+      <label for="ma" id="malabel">Model A</label>
       <select id="ma"></select>
-      <label for="mb">Model B</label>
-      <select id="mb"></select>
+      <div id="mbrow">
+        <label for="mb">Model B</label>
+        <select id="mb"></select>
+      </div>
       <div id="mcrow" hidden>
         <label for="mc">Model C — the model B was trained from</label>
         <select id="mc"></select>
       </div>
-      <div class="slider">
+      <!-- Bake in LoRAs: `loras.js`'s picker, a third instance, kept to the
+           model's family. -->
+      <div id="mlorarow" hidden>
+        <label>LoRAs to bake in, and how strongly</label>
+        <div id="mloras"></div>
+        <div class="btnrow"><button type="button" id="mloraadd" class="btn">Add a LoRA</button></div>
+      </div>
+      <div class="slider" id="malpharow">
         <div class="head"><label for="malpha" id="malphalabel">How much of B</label><span class="val" id="malphaval"></span></div>
         <input id="malpha" type="range" min="0" max="1" step="0.05" value="0.5">
       </div>

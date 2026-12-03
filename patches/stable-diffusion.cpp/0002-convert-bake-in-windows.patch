@@ -1,0 +1,178 @@
+diff --git a/src/convert.cpp b/src/convert.cpp
+index 2e2317e..8562538 100644
+--- a/src/convert.cpp
++++ b/src/convert.cpp
+@@ -196,6 +196,7 @@ static bool stream_tensor_data(ModelLoader& model_loader,
+                                const StreamingModelWriter& writer,
+                                int n_threads,
+                                const std::map<std::string, ggml_tensor*>* mem,
++                               ModelManager* manager,
+                                std::string* error) {
+     n_threads = n_threads > 0 ? n_threads : sd_get_num_physical_cores();
+     n_threads = std::max(1, n_threads);
+@@ -203,10 +204,34 @@ static bool stream_tensor_data(ModelLoader& model_loader,
+ 
+     const SDVersion version = model_loader.get_sd_version();
+ 
++    // With a manager (a LoRA bake), `mem` is registered at disk residency and only a
++    // window of it is loaded, merged and written at a time, so the bake's peak RAM is
++    // one window rather than the whole model.
++    const size_t window_budget = 2048ull * 1024ull * 1024ull;
++    std::vector<std::pair<size_t, size_t>> windows;
++    if (manager == nullptr || mem == nullptr) {
++        windows.emplace_back(0, tensors.size());
++    } else {
++        size_t begin = 0, bytes = 0;
++        for (size_t i = 0; i < tensors.size(); i++) {
++            auto found     = mem->find(tensors[i].storage.name);
++            size_t nbytes  = found == mem->end() || found->second == nullptr ? 0 : ggml_nbytes(found->second);
++            if (i > begin && bytes + nbytes > window_budget) {
++                windows.emplace_back(begin, i);
++                begin = i;
++                bytes = 0;
++            }
++            bytes += nbytes;
++        }
++        windows.emplace_back(begin, tensors.size());
++        LOG_INFO("baking %zu tensors in %zu windows", tensors.size(), windows.size());
++    }
++
+     int64_t start_time       = ggml_time_ms();
+     uint64_t bytes_written   = 0;
+     size_t tensors_written   = 0;
+     size_t next_tensor_index = 0;
++    size_t window_end        = 0;
+     bool failed              = false;
+     std::string failure;
+ 
+@@ -250,6 +275,23 @@ static bool stream_tensor_data(ModelLoader& model_loader,
+         memory_cv.notify_all();
+     };
+ 
++    for (const auto& [window_begin, end] : windows) {
++    std::vector<ggml_tensor*> window_tensors;
++    if (manager != nullptr) {
++        for (size_t i = window_begin; i < end; i++) {
++            auto found = mem->find(tensors[i].storage.name);
++            if (found != mem->end() && found->second != nullptr) {
++                window_tensors.push_back(found->second);
++            }
++        }
++        if (!manager->prepare_params(window_tensors)) {
++            fail("failed to load and merge tensors " + std::to_string(window_begin) + ".." + std::to_string(end));
++            break;
++        }
++    }
++    next_tensor_index = window_begin;
++    window_end        = end;
++    workers.clear();
+     for (int worker = 0; worker < n_threads; worker++) {
+         workers.emplace_back([&]() {
+             std::fstream output_file(std::filesystem::u8path(output_path), std::ios::binary | std::ios::in | std::ios::out);
+@@ -262,7 +304,7 @@ static bool stream_tensor_data(ModelLoader& model_loader,
+                 size_t tensor_index = 0;
+                 {
+                     std::lock_guard<std::mutex> lock(work_mutex);
+-                    if (failed || next_tensor_index >= tensors.size()) {
++                    if (failed || next_tensor_index >= window_end) {
+                         return;
+                     }
+                     tensor_index = next_tensor_index++;
+@@ -320,6 +362,14 @@ static bool stream_tensor_data(ModelLoader& model_loader,
+     for (auto& worker : workers) {
+         worker.join();
+     }
++    if (manager != nullptr) {
++        manager->release_compute_backend_params(window_tensors);
++        manager->evict_compute_backend_params(window_tensors);
++    }
++    if (failed) {
++        break;
++    }
++    }
+     printf("\n");
+     if (failed) {
+         if (error != nullptr) {
+@@ -338,6 +388,7 @@ static bool write_model_file_streaming(ModelLoader& model_loader,
+                                        int n_threads,
+                                        bool convert_name,
+                                        const std::map<std::string, ggml_tensor*>* mem,
++                                       ModelManager* manager,
+                                        std::string* error) {
+     std::vector<TensorWritePlan> plans = tensor_write_plans_from_export_infos(tensors, convert_name, model_loader.get_sd_version());
+     if (!writer.write_metadata(output_path, plans, error)) {
+@@ -347,7 +398,7 @@ static bool write_model_file_streaming(ModelLoader& model_loader,
+         return false;
+     }
+     model_loader.process_model_files(false, false);
+-    return stream_tensor_data(model_loader, output_path, tensors, writer, n_threads, mem, error);
++    return stream_tensor_data(model_loader, output_path, tensors, writer, n_threads, mem, manager, error);
+ }
+ 
+ static bool init_convert_path(ModelLoader& model_loader, const char* path, const char* prefix, bool& loaded_any) {
+@@ -368,7 +419,8 @@ static bool export_loaded_model(ModelLoader& model_loader,
+                                 const char* tensor_type_rules,
+                                 int n_threads,
+                                 bool convert_name,
+-                                const std::map<std::string, ggml_tensor*>* mem = nullptr) {
++                                const std::map<std::string, ggml_tensor*>* mem = nullptr,
++                                ModelManager* manager                          = nullptr) {
+     ggml_type type             = sd_type_to_ggml_type(output_type);
+     bool output_is_safetensors = ends_with(output_path, ".safetensors");
+     TensorTypeRules type_rules = parse_tensor_type_rules(tensor_type_rules);
+@@ -383,7 +435,7 @@ static bool export_loaded_model(ModelLoader& model_loader,
+         } else {
+             writer = std::make_unique<GGUFStreamingWriter>();
+         }
+-        success = write_model_file_streaming(model_loader, output_path, tensors, *writer, n_threads, convert_name, mem, &error);
++        success = write_model_file_streaming(model_loader, output_path, tensors, *writer, n_threads, convert_name, mem, manager, &error);
+     }
+ 
+     if (!success && !error.empty()) {
+@@ -489,7 +541,7 @@ static bool load_model_into_memory(ModelLoader& model_loader,
+         all_tensors.push_back(tensor);
+         total_bytes += ggml_nbytes(tensor);
+     }
+-    LOG_INFO("loading %zu tensors (%.2f GB) into memory for convert",
++    LOG_INFO("baking %zu tensors (%.2f GB merged) for convert",
+              all_tensors.size(), total_bytes / (1024.0 * 1024.0 * 1024.0));
+ 
+     manager.set_n_threads(n_threads);
+@@ -500,7 +552,7 @@ static bool load_model_into_memory(ModelLoader& model_loader,
+     }
+ 
+     for (const auto& [component, tensors] : groups) {
+-        if (!manager.register_param_tensors(component, tensors, ModelManager::ResidencyMode::ParamBackend, cpu, cpu)) {
++        if (!manager.register_param_tensors(component, tensors, ModelManager::ResidencyMode::Disk, cpu, cpu)) {
+             LOG_ERROR("failed to register %s tensors for in-memory convert", model_component_name(component));
+             return false;
+         }
+@@ -515,10 +567,6 @@ static bool load_model_into_memory(ModelLoader& model_loader,
+         LOG_ERROR("failed to set LoRAs for convert");
+         return false;
+     }
+-    if (!manager.prepare_params(all_tensors)) {
+-        LOG_ERROR("failed to load model into memory for convert");
+-        return false;
+-    }
+ 
+     return true;
+ }
+@@ -558,7 +606,7 @@ static bool convert_model_in_memory(ModelLoader& model_loader,
+         // destroyed (freeing those buffers) before the tensor context is freed below.
+         ModelManager manager;
+         if (load_model_into_memory(model_loader, loras, lora_count, n_threads, manager, cpu.get(), ctx, mem, all_tensors, type, type_rules)) {
+-            success = export_loaded_model(model_loader, output_path, output_type, tensor_type_rules, n_threads, convert_name, &mem);
++            success = export_loaded_model(model_loader, output_path, output_type, tensor_type_rules, n_threads, convert_name, &mem, &manager);
+         }
+     }
+     ggml_free(ctx);
+@@ -609,7 +657,7 @@ bool convert_with_components(const char* model_path,
+     }
+ 
+     if (has_active_loras(loras, lora_count)) {
+-        LOG_INFO("loading the full model into memory to apply LoRAs");
++        LOG_INFO("applying LoRAs to the model a window at a time");
+         return convert_model_in_memory(model_loader, output_path, output_type, tensor_type_rules, convert_name, n_threads,
+                                        loras, lora_count);
+     }

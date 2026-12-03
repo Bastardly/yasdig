@@ -799,6 +799,17 @@ pub struct MergeResult {
     pub unpacked: Vec<String>,
 }
 
+/// What [`Engine::bake`] made.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BakeResult {
+    pub out: PathBuf,
+    pub bytes: u64,
+    pub ty: String,
+    pub ms: u128,
+    /// sd.cpp's own word when a LoRA didn't fully apply, as on a render.
+    pub lora_note: Option<String>,
+}
+
 /// What [`Engine::enlarge_clip`] made: a new version of the clip, and the clip
 /// as it now stands (its `versions` listing the new one).
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1636,7 +1647,16 @@ impl Engine {
                 folded: 0,
             });
         }
-        if let Err(e) = self.sd().convert(plan) {
+        let step = if plan.int8 {
+            // Native for the unpack, so a Stop then lands; ended on every exit.
+            self.monitor.begin_native("convert");
+            let r = self.convert_step(plan);
+            self.monitor.end_native();
+            r
+        } else {
+            self.sd().convert(plan)
+        };
+        if let Err(e) = step {
             let _ = std::fs::remove_file(&plan.out);
             return Err(e);
         }
@@ -1707,10 +1727,10 @@ impl Engine {
             };
             check(&monitor)?;
             staged.0.push(u.out.clone());
-            SdRunner::watched(&self.cfg, &monitor)
-                .convert(u)
-                .with_context(|| format!("unpacking {} to f16", input.file))?;
-            crate::foldscale::fold(&u.out).context("folding the fp8 scales into the unpacked copy")?;
+            self.convert_step(u).with_context(|| format!("unpacking {} to f16", input.file))?;
+            if !u.int8 {
+                crate::foldscale::fold(&u.out).context("folding the fp8 scales into the unpacked copy")?;
+            }
             unpacked.push(input.file.clone());
             Ok(u.out.clone())
         };
@@ -1774,8 +1794,124 @@ impl Engine {
         })
     }
 
+    /// Bake LoRAs into a copy of a model ([`crate::merge::BakePlan`]): unpack
+    /// a scaled-fp8 source, bake, then quantize when a q-type was asked for.
+    /// Every stage, and a half-written result, is removed on every exit.
+    pub fn bake(&mut self, plan: &crate::merge::BakePlan) -> Result<BakeResult> {
+        let t = Instant::now();
+        let monitor = self.monitor.clone();
+        monitor.begin_native("bake");
+        struct Cleanup<'a>(Vec<PathBuf>, &'a crate::sd::Monitor);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                for p in &self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+                self.1.end_native();
+            }
+        }
+        // The result is in the list until it's whole; `keep` takes it out.
+        let mut staged = Cleanup(vec![plan.out.clone()], &monitor);
+        let check = |m: &crate::sd::Monitor| -> Result<()> {
+            if m.was_cancelled() {
+                bail!("bake {}", crate::sd::CANCELLED);
+            }
+            Ok(())
+        };
+        let source = match &plan.model.unpack {
+            Some(u) => {
+                staged.0.push(u.out.clone());
+                self.convert_step(u).with_context(|| format!("unpacking {} to f16", plan.model.file))?;
+                if !u.int8 {
+                    crate::foldscale::fold(&u.out).context("folding the fp8 scales into the unpacked copy")?;
+                }
+                check(&monitor)?;
+                u.out.clone()
+            }
+            None => plan.model.path.clone(),
+        };
+        staged.0.push(plan.baked.clone());
+        SdRunner::watched(&self.cfg, &monitor).bake(plan, &source).map_err(|e| {
+            e.context(format!(
+                "baking the LoRAs into {} (estimated to peak at {:.1} GB of memory)",
+                plan.model.file,
+                plan.ram as f64 / 1e9
+            ))
+        })?;
+        let lora_note = monitor.lora_note();
+        if let Some(u) = &plan.model.unpack {
+            let _ = std::fs::remove_file(&u.out);
+        }
+        if let Some(q) = &plan.quantize {
+            check(&monitor)?;
+            SdRunner::watched(&self.cfg, &monitor)
+                .convert(q)
+                .with_context(|| format!("quantizing the baked model to {}", plan.ty))?;
+        }
+        let bytes = std::fs::metadata(&plan.out)
+            .with_context(|| format!("sd-cli reported success but wrote nothing to {}", plan.out.display()))?
+            .len();
+        staged.0.retain(|p| *p != plan.out);
+        Ok(BakeResult { out: plan.out.clone(), bytes, ty: plan.ty.clone(), ms: t.elapsed().as_millis(), lora_note })
+    }
+
     fn sd(&self) -> SdRunner<'_> {
         SdRunner::watched(&self.cfg, &self.monitor)
+    }
+
+    /// Run a [`crate::convert::Plan`]: sd-cli's convert, or for a ComfyUI INT8
+    /// source ([`crate::int8rot`]) the native unpack first — straight into
+    /// `out` when that is a `.safetensors` (Merge and Bake's f16 copy), else
+    /// into a stage in `work/merge/` that sd-cli then converts and that is
+    /// removed either way. The caller holds the monitor native
+    /// (`begin_native`), which is what lets a Stop reach the unpack.
+    fn convert_step(&self, plan: &crate::convert::Plan) -> Result<()> {
+        if !plan.int8 {
+            return self.sd().convert(plan);
+        }
+        struct Watch<'a>(&'a crate::sd::Monitor);
+        impl crate::merge::Watch for Watch<'_> {
+            fn progress(&self, done: u64, total: u64, rate: f64) {
+                let step = |b: u64| (b / 100_000_000) as u32;
+                self.0.advance_native("unpack", step(done), step(total).max(1), &format!("{:.0} MB/s", rate / 1e6));
+            }
+            fn stopped(&self) -> bool {
+                self.0.was_cancelled()
+            }
+        }
+        let direct = plan.out.extension().is_some_and(|e| e == "safetensors");
+        let stage = if direct {
+            plan.out.clone()
+        } else {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            crate::merge::work_dir(&self.cfg).join(format!("{stamp}-int8-f16.safetensors"))
+        };
+        let r = crate::int8rot::unpack(&plan.source, &stage, &Watch(&self.monitor));
+        let r = match r {
+            Ok(u) => {
+                eprintln!(
+                    "[yasdig] unpacked {} INT8 weights ({} rotated) of {} tensors",
+                    u.unpacked, u.unrotated, u.tensors
+                );
+                if direct {
+                    return Ok(());
+                }
+                if self.monitor.was_cancelled() {
+                    Err(anyhow::anyhow!("convert {}", crate::sd::CANCELLED))
+                } else {
+                    let from_stage = crate::convert::Plan { source: stage.clone(), int8: false, ..plan.clone() };
+                    self.sd().convert(&from_stage)
+                }
+            }
+            Err(e) => Err(e),
+        };
+        if !direct {
+            let _ = std::fs::remove_file(&stage);
+        }
+        r
     }
 
     /// Resolve a `work/output/` stem to the file it names.

@@ -168,7 +168,7 @@ rest and can go anywhere under `models/`:
 
 | file | where to get it |
 |---|---|
-| the model | SFT or Base from [Comfy-Org](https://huggingface.co/Comfy-Org/MOSS-Image/tree/main/diffusion_models): `int8_convrot` (5.4 GB, the Models tab's default — sd.cpp multiplies it as INT8, and Convert leaves it alone) or `bf16` (10.2 GB); or leejet's [GGUF](https://huggingface.co/leejet/MOSS-Image-SFT-GGUF/tree/main) (`Q8_0`, 5.7 GB) |
+| the model | SFT or Base from [Comfy-Org](https://huggingface.co/Comfy-Org/MOSS-Image/tree/main/diffusion_models): `int8_convrot` (5.4 GB, the Models tab's default — sd.cpp multiplies it as INT8; Convert can make a GGUF of it) or `bf16` (10.2 GB); or leejet's [GGUF](https://huggingface.co/leejet/MOSS-Image-SFT-GGUF/tree/main) (`Q8_0`, 5.7 GB) |
 | the text encoder — Qwen3.5-9B | [GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/tree/main) (`Q8_0`, 9.5 GB; not an `mmproj` file) |
 | the tokenizer | [`tokenizer.json`](https://huggingface.co/OpenMOSS-Team/MOSS-Image-Base/tree/main/tokenizer) |
 | the VAE — Flux.2's | the same file as Flux.2 Klein's, above |

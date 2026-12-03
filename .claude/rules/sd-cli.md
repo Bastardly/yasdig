@@ -102,8 +102,10 @@ is bumped.**
 (`src/api/templates/*.dgl`): our LTX patch has nothing to apply to past it, so the
 next bump re-expresses that patch as DGL (control frames are refused today unless
 VACE or "an explicit DGL workflow", `generation_video.cpp`). sd.cpp references here name
-functions/files; line numbers drift — search by name. Log format is `[I] msg -
-file:line`; parsers match contents and have fixtures in both formats; unmeasured
+functions/files; line numbers drift — search by name. Log format is `[I] msg ---
+file:line` (since 203a882; `- file:line` before, still accepted); parsers match contents
+and have fixtures in every format — `parse_lora_line` once missed ` --- ` and lost every
+LoRA note from v0.13.0 to v0.14.0; unmeasured
 memory prints `unknown`/`unlimited` (hence `parse_shortfall` reads by label).
 
 - **Flash attention and direct convolution are `auto` per module** upstream

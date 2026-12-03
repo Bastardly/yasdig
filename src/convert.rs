@@ -36,7 +36,7 @@
 
 use crate::config::Config;
 use crate::discover::{self, DitKind, ImageVaeKind, LlmKind, Role, Tensors, VaeKind};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 
 /// A weight type `--type` accepts, with what it costs per weight.
@@ -329,9 +329,9 @@ pub struct Candidate {
     pub group: &'static str,
 }
 
-/// Why an INT8 (convrot) file is listed but never converted.
-const INT8_NOTE: &str = "INT8 convrot, which sd.cpp runs as it is — its weights are stored \
-     rotated, and a converted copy would lose the rotation";
+/// What Convert says of a ComfyUI INT8 file it can unpack.
+const INT8_NOTE: &str = "INT8 (ComfyUI int8_tensorwise): unpacked to f16 first, its rotation \
+     undone, then converted. q8_0 keeps what INT8 kept, at about the same size";
 
 /// The headings, in the order the page lists them.
 pub const GROUPS: [&str; 4] = ["Image models", "Video models", "VAEs", "Text encoders"];
@@ -422,11 +422,14 @@ pub fn candidates(cfg: &Config) -> Vec<Candidate> {
                     .into(),
             ),
             "f32" => Some("32-bit — f16 is half the size with no visible difference".into()),
-            // ComfyUI's INT8 convrot: weights stored rotated, which sd.cpp
-            // undoes per matmul at run time (docs/int8_convrot.md). Its
-            // converter knows nothing of the rotation, so a copy would carry
-            // rotated weights unrotated — and Vulkan multiplies INT8 natively.
-            "i8" => Some(INT8_NOTE.into()),
+            // ComfyUI's INT8: sd.cpp's converter can't read it, so it is
+            // unpacked natively first (`crate::int8rot`). Packed W4 is i8 too,
+            // and can't be.
+            "i8" => Some(match crate::int8rot::check(path) {
+                Ok(true) => INT8_NOTE.into(),
+                Ok(false) => "INT8 without the ComfyUI configs this reads, so it can't be unpacked".into(),
+                Err(e) => format!("{e:#}"),
+            }),
             "f8_e4m3" | "f8_e5m2" => Some(
                 "fp8, which this Vulkan backend cannot multiply — it is cast to BF16 \
                  per layer at run time, so a quantized copy is both smaller and faster"
@@ -537,6 +540,10 @@ pub struct Plan {
     /// (the Flux.2 one does), and a VAE needs none of its renaming — `--vae`
     /// loads its own names — so the result stays safetensors.
     pub native: bool,
+    /// The source is a ComfyUI INT8 file ([`crate::int8rot`]): unpacked to f16
+    /// natively first — into `out` itself when that is a `.safetensors` (Merge
+    /// and Bake's unpack), else into a stage sd-cli then converts.
+    pub int8: bool,
 }
 
 /// Where a converted file lands: beside its source, named for the type.
@@ -591,8 +598,20 @@ pub fn plan(cfg: &Config, source: &str, ty: &str) -> Result<Plan> {
     if c.dtype == ty {
         bail!("{} is already stored as {ty}", c.file);
     }
-    if c.dtype == "i8" {
-        bail!("{}: {INT8_NOTE}", c.file);
+    let int8 = c.dtype == "i8";
+    if int8 {
+        match crate::int8rot::check(&path) {
+            Ok(true) => {}
+            Ok(false) => bail!("{}: INT8 without the ComfyUI configs this reads, so it can't be unpacked", c.file),
+            Err(e) => bail!("{}: {e:#}", c.file),
+        }
+        // The f16 stage and the result exist together.
+        let t = discover::read_tensors(&path)?;
+        let stage: u64 = t.tensors.iter().map(|x| x.elements()).sum::<u64>() * 2;
+        let work = crate::merge::work_dir(cfg);
+        std::fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
+        let dir = path.parent().context("the model has no folder")?;
+        crate::merge::check_space(&work, dir, 0, stage, true, c.estimates.get(ty).copied().unwrap_or(stage))?;
     }
     Ok(Plan {
         source: path,
@@ -602,6 +621,7 @@ pub fn plan(cfg: &Config, source: &str, ty: &str) -> Result<Plan> {
         source_bytes: c.bytes,
         estimated_bytes: c.estimates.get(ty).copied().unwrap_or(0),
         native,
+        int8,
     })
 }
 

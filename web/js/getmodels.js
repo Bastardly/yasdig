@@ -276,6 +276,15 @@ async function deleteItem(id, row) {
   refresh();
 }
 
+// A convert, merge or bake wrote a file: every list that could offer it, as
+// a download does — the Image tab's model list too, or the new model waited
+// for a page reload (2026-12-03).
+export function filesWritten() {
+  loadModels({ refill: false });
+  loadVideoModels({ refill: false });
+  return loadInstalled();
+}
+
 export async function loadInstalled() {
   try {
     installed = await getJSON('/installed');

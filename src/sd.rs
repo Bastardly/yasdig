@@ -559,6 +559,31 @@ impl<'a> SdRunner<'a> {
         self.run(cmd, "convert")
     }
 
+    /// Bake LoRAs into a copy of a model ([`crate::merge::BakePlan`]): `-M
+    /// convert` with the tags in `-p`, which sd-cli resolves against
+    /// `--lora-model-dir` in every mode and then merges in memory.
+    ///
+    /// **Not `-t 1`**, unlike [`SdRunner::convert`]: the race that forces it
+    /// there is the streaming writer re-entering the *loader*, and a bake's
+    /// writer reads every tensor from memory (`export_tensor_from_memory`)
+    /// with the loader done before it starts. The load and the LoRA merge are
+    /// the renderer's own threaded code. One thread would make the merge
+    /// itself, a matmul per LoRA'd weight, many times slower.
+    ///
+    /// Its "(n / m) LoRA tensors have been applied" lines become the monitor's
+    /// `lora_note`, as a render's do (`run_tail`).
+    pub fn bake(&self, plan: &crate::merge::BakePlan, source: &Path) -> Result<()> {
+        let mut cmd = self.command();
+        cmd.args(["-M", "convert"]);
+        cmd.args([plan.slot, &path_str(source)]);
+        cmd.args(["--type", &plan.bake_ty]);
+        cmd.args(["-o", &path_str(&plan.baked)]);
+        let tags: String = plan.loras.iter().map(|l| format!("<lora:{}:{}>", l.name, l.strength)).collect();
+        cmd.args(["-p", &tags]);
+        cmd.args(["--lora-model-dir", &path_str(&self.cfg.lora_dir())]);
+        self.run(cmd, "bake")
+    }
+
     /// Enlarge `input` into `output` with an ESRGAN model, at whatever scale the
     /// model was trained for.
     ///
@@ -791,13 +816,19 @@ impl<'a> SdRunner<'a> {
             None if args.iter().any(|a| a == "--offload-to-cpu") => "ram",
             None => crate::config::MEMORY_AUTO,
         };
-        let diffusion = args.iter().any(|a| a == "-p");
-        if diffusion {
-            // Cleared by a diffusion run only, as the placement is: an ESRGAN
-            // enlarge after the generate mustn't wipe what the generate found.
+        // A bake (`SdRunner::bake`) carries a prompt for its LoRA tags only: its
+        // counts are read, but it is no diffusion run and has no placement.
+        let converting = args.windows(2).any(|w| w[0] == "-M" && w[1] == "convert");
+        let prompted = args.iter().any(|a| a == "-p");
+        let diffusion = prompted && !converting;
+        if prompted {
+            // Cleared by a prompted run only: an ESRGAN enlarge after the
+            // generate mustn't wipe what the generate found.
             if let Ok(mut held) = self.monitor.0.lora_note.lock() {
                 *held = None;
             }
+        }
+        if diffusion {
             self.monitor.set_placement(match (&params, mode) {
                 (Some(p), _) => describe_params(p),
                 (None, "ram") => describe_params("cpu"),
@@ -855,7 +886,9 @@ impl<'a> SdRunner<'a> {
         // and the last bar overall says "loading" mid-drawing.
         let mut last_step: Option<(u32, u32)> = None;
         // sd.cpp's LoRA lines, judged once the run has finished.
-        let mut loras: Vec<LoraLine> = Vec::new();
+        // A bake prints no apply-mode line; its in-memory merge counts each
+        // component group against the whole file, as "immediately" does.
+        let mut loras: Vec<LoraLine> = if converting { vec![LoraLine::Mode(LoraMode::Immediate)] } else { Vec::new() };
         let out_tail = drain(stdout, |whole| {
             spot(whole);
             for line in glued(whole) {
@@ -976,7 +1009,7 @@ impl<'a> SdRunner<'a> {
         }
         // Only a finished run has counted its LoRAs: sd.cpp prints the
         // runtime counts after the last decode.
-        if diffusion {
+        if prompted {
             let prompt = args.iter().position(|a| a == "-p").and_then(|i| args.get(i + 1));
             let report = prompt.map(|p| lora_report(&lora_tags(p), &loras)).unwrap_or_default();
             for line in &report.possible {
@@ -1903,10 +1936,14 @@ fn parse_lora_line(line: &str) -> Option<LoraLine> {
     let (a, b) = counts.strip_suffix(')')?.split_once(" / ")?;
     let (a, b): (u64, u64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
     // The bracketed format puts the source location in front; the short one
-    // ends with it, ` - lora.hpp:1044`, which isn't part of the path.
-    let path = match rest.rsplit_once(" - ") {
-        Some((p, at)) if at.rsplit_once(':').is_some_and(|(f, n)| !f.contains(' ') && n.trim().parse::<u32>().is_ok()) => p,
-        _ => rest,
+    // ends with it, which isn't part of the path: ` --- lora.hpp:1054` since
+    // sd.cpp 203a882 (in our 9e7eed7), ` - lora.hpp:1044` before. Missing the
+    // new one left every path unmatched, so v0.13.0–v0.14.0 never showed
+    // sd.cpp's "Only (a / b)" warning on the page.
+    let located = |at: &str| at.rsplit_once(':').is_some_and(|(f, n)| !f.contains(' ') && n.trim().parse::<u32>().is_ok());
+    let path = match [" --- ", " - "].iter().find_map(|sep| rest.rsplit_once(sep).filter(|(_, at)| located(at))) {
+        Some((p, _)) => p,
+        None => rest,
     };
     let path = path.trim().to_string();
     Some(if kind == 0 {
@@ -2660,6 +2697,9 @@ binary = "/opt/sd-cli"
             ("[WARN ] lora.hpp:1041 - Only (5 / 7) LoRA tensors have been applied, lora_file_path = /m/loras/x.safetensors", applied("/m/loras/x.safetensors", true)),
             ("[W] Only (5 / 7) LoRA tensors have been applied, lora_file_path = C:\\m\\x y.safetensors - lora.hpp:1041", applied("C:\\m\\x y.safetensors", true)),
             ("[I] (5 / 7) LoRA tensors have been applied, lora_file_path = |high_noise|/m/w.safetensors - lora.hpp:1044", applied("|high_noise|/m/w.safetensors", false)),
+            // sd.cpp's separator since 203a882, which 9e7eed7 carries.
+            ("[W] Only (5 / 7) LoRA tensors have been applied, lora_file_path = /m/a - b.safetensors --- lora.hpp:1051", applied("/m/a - b.safetensors", true)),
+            ("[I] apply lora at runtime --- diffusion_engine.cpp:1749", LoraLine::Mode(LoraMode::Runtime)),
             (
                 "[WARN ] lora.hpp:1048 - (2 / 9) incompatible LoRA tensors have been skipped, lora_file_path = /m/x.safetensors",
                 LoraLine::Skipped { path: "/m/x.safetensors".into(), skipped: 2, of: 9 },
@@ -2736,6 +2776,15 @@ binary = "/opt/sd-cli"
 
         // No mode line: sd.cpp never reached its LoRAs.
         assert_eq!(lora_report(&tag("x.safetensors"), &[]), quiet);
+
+        // A bake (`SdRunner::bake`) prints no mode line; `run_tail` puts
+        // Immediate first. Its line, as sd-cli printed it on 2026-12-02:
+        let line = "[I] (2958 / 2958) LoRA tensors have been applied, lora_file_path = \
+                    models/loras/add-detail-xl.safetensors --- lora.hpp:1054";
+        let baked = parse_lora_line(line).expect("read");
+        assert_eq!(lora_report(&tag("add-detail-xl.safetensors"), &[now.clone(), baked]), quiet);
+        let short = lora_report(&tag("x.safetensors"), &[now.clone(), only(x, 0, 518)]);
+        assert!(short.note.unwrap().contains("applied only 0 of the 518"));
     }
 
     #[test]

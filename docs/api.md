@@ -232,7 +232,7 @@ needs a Vulkan device and nothing else.
     "latest_seq": 12, "changed": 31, "notices": [{ "seq": 9, "message": "…" }],
     "progress": { "busy": true, "phase": "sampling", "step": 7, "steps": 20, "rate": "1.23s/it" } }
   ```
-  `kind` is `generate`, `img2img`, `refine`, `hires`, `video`, `enlarge`, `convert` or `merge`;
+  `kind` is `generate`, `img2img`, `refine`, `hires`, `video`, `enlarge`, `convert`, `merge` or `bake`;
   `total` is `null` for a loop; `state` is `running`, `stopping` or `queued`;
   `skipping` is true while the image in flight is being cancelled by `/jobs/skip`.
   `latest_seq` moves whenever a job publishes an image — fetch it from
@@ -523,8 +523,8 @@ needs a Vulkan device and nothing else.
   be saved as: `f16` and `bf16`, written by the merge itself, then Convert's quantized
   types, which sd-cli makes from an f16 stage. `files` is every image model on disk with
   its `family` (only one family merges), `dtype`, `unpack` (stored as something the merge
-  doesn't read — a q-type, fp8 — so sd-cli unpacks it to f16 first) and `refused` (why it
-  can't be merged: INT8 convrot).
+  doesn't read — a q-type, fp8, ComfyUI INT8 — so it is unpacked to f16 first) and
+  `refused` (why it can't be merged: a packed 4-bit file).
 - `POST /merge` — `{mode, a, b, c, alpha, type, name}`. `mode` is `weighted_sum`
   (`A + α(B − A)`) or `add_difference` (`A + α(B − C)`, which needs `c`); `alpha` is 0–1;
   `a`/`b`/`c` are ids `/merge-models` published; `name` is a file name (letters, digits,
@@ -535,6 +535,13 @@ needs a Vulkan device and nothing else.
   A's float weights that had a same-named, same-shaped tensor in B (and C), and under
   half is refused. Stop works throughout: it kills an sd-cli step, and the merge checks
   between tensors (`progress.phase` is `merging`, `step`/`steps` in hundreds of MB).
+- `POST /bake` — `{model, loras, type, name}`: LoRAs baked into a copy of one model.
+  `model` is a `/merge-models` id, `loras` is `[{name, strength}]` as on `/generate`
+  (1 to 8 of them, strength non-zero and within ±4, each fitting the model's family),
+  `type` and `name` as for `/merge`. Refused at once, as a 400, when the memory sd-cli
+  would hold the model in isn't free, naming both figures. Queued as a `bake` job;
+  answers `{out, bytes, ty, ms, lora_note}`, where `lora_note` is sd.cpp's own warning
+  when a LoRA didn't fully apply, else `null`. Stop kills it; nothing half-written stays.
 - `GET /catalog` — the Models tab: `{curl, finished, models_dir, upscaler_dir,
   video_dir, entries, videos, upscalers}`. Each
   entry is a recommended set from `src/catalog.toml` (`id`, `family`, `family_label`,

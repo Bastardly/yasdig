@@ -3,6 +3,33 @@
 What changed in each release of yasdig. Each release's executables are on the
 [Releases page](https://github.com/Bastardly/yasdig/releases).
 
+## Unreleased
+
+### Added
+
+- **Bake in LoRAs** (Models → Merge, a third method): write a copy of a model with
+  LoRAs merged into its weights, so a LoRA you always use (a house style, a turbo
+  LoRA) no longer has to be picked, and costs nothing when the model loads or at
+  each step. It reads the model a piece at a time, as Stream from SSD does, so it
+  peaks at a few GB whatever the model's size (Krea 2: 5.9 GB). The result can be saved as any type Merge
+  offers.
+- **ComfyUI INT8 models convert, merge and bake.** Files like Comfy-Org's
+  `*_int8_convrot` releases used to be refused. yasdig now unpacks them itself: it
+  undoes the rotation they are stored with, which brings back the original weights
+  up to the INT8 rounding. So Convert makes a GGUF from them (q8_0 keeps what INT8
+  kept, at about the same size), and Merge and Bake in LoRAs take them. Packed 4-bit
+  files (W4A8) still can't be.
+
+### Fixed
+
+- **A converted, merged or baked model shows in the Image tab's list at once.** It
+  used to wait for a page reload.
+- **Merge lists a model it can't use**, greyed out with the reason (a packed 4-bit
+  file), instead of leaving it out of the list.
+- **A LoRA that only partly applied said so again.** Since 0.13.0 the note that
+  sd.cpp applied only some of a LoRA's tensors, or skipped some, didn't reach the
+  page, because sd.cpp's log lines had changed shape.
+
 ## 0.14.0 — 2026-12-02
 
 ### Added

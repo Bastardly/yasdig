@@ -1,7 +1,8 @@
 import { $, esc, getJSON, post } from './dom.js';
 import { setBusy, setIdle, cancelRun } from './busy.js';
 import { soonJobs } from './jobs.js';
-import { loadInstalled } from './getmodels.js';
+import { filesWritten } from './getmodels.js';
+import { loraPicker } from './loras.js';
 
 // ---- Merge ------------------------------------------------------------------
 //
@@ -10,6 +11,10 @@ import { loadInstalled } from './getmodels.js';
 // does the arithmetic (`src/merge.rs`) and every check; the page only offers
 // what `/merge-models` listed, keeps B and C to A's family, and says in words
 // what the method does and what an input or a result type costs in quality.
+//
+// Its third method, *Bake in LoRAs*, is one model and the LoRA picker instead
+// of B, C and the slider: `/bake`, sd-cli's convert with the tags
+// (`merge::plan_bake`).
 
 let mfiles = [];
 let mtypes = [];
@@ -21,6 +26,17 @@ const gb = (bytes) => (bytes / 1e9).toFixed(2) + ' GB';
 const stem = (f) => { const d = f.lastIndexOf('.'); return d < 0 ? f : f.slice(0, d); };
 const file = (id) => mfiles.find((f) => f.id === id) || null;
 const addDiff = () => $('mmode').value === 'add_difference';
+const baking = () => $('mmode').value === 'bake';
+const quantizedType = (ty) => ty && ty !== 'f16' && ty !== 'bf16';
+
+// The Image tab's picker, a third instance: rows in `#mloras`, greyed to the
+// model's family, every edit re-syncing the name and the button.
+const picker = loraPicker({
+  rows: 'mloras',
+  add: 'mloraadd',
+  family: () => file($('ma').value)?.family ?? null,
+  onChange: () => sync(),
+});
 
 // What the method does, under the form. The question Forge's form never
 // answered was which way round A and B are; this says it each time.
@@ -33,6 +49,12 @@ const HELP = {
     + 'model it was trained from: a style, a subject. A gets α of it; 1 adds all of it. '
     + 'Here the order matters: A receives, B gives, C is taken away. If C isn\'t really '
     + 'B\'s base, the difference is mostly noise.',
+  bake: 'Writes a copy of the model with the LoRAs merged into its weights, at the '
+    + 'strengths given, so it runs as a plain model: no LoRA to pick, and no LoRA work '
+    + 'when it loads or at each step. For a LoRA you always use, such as a house style '
+    + 'or a turbo LoRA. The original is left as it is. While it works it holds the whole '
+    + 'model in memory (an SDXL about 7 GB, Qwen-Image 2.1 about 15 GB), and it says '
+    + 'before starting if that won\'t fit.',
 };
 
 export async function loadMergeModels() {
@@ -48,21 +70,30 @@ export async function loadMergeModels() {
   const keepA = $('ma').value;
   $('mtype').innerHTML = mtypes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
   const usable = mfiles.filter((f) => !f.refused);
-  if (usable.length < 2) {
-    $('ma').innerHTML = '<option value="">Merging needs two image models of one family</option>';
+  if (usable.length < (baking() ? 1 : 2)) {
+    $('ma').innerHTML = baking()
+      ? '<option value="">No image model to bake into</option>'
+      : '<option value="">Merging needs two image models of one family</option>';
     $('mb').innerHTML = '';
     $('mgo').disabled = true;
     sync();
     return;
   }
-  const fams = [...new Set(usable.map((f) => f.family_label))];
+  // A refused file is listed greyed out with its reason, not dropped: "my
+  // model isn't in the list" (an INT8 convrot Krea 2, asked about) is worse to
+  // puzzle over than a line saying why it can't be used.
+  const fams = [...new Set(mfiles.map((f) => f.family_label))];
   $('ma').innerHTML = fams.map((g) => `<optgroup label="${esc(g)}">${
-    usable.filter((f) => f.family_label === g).map(option).join('')}</optgroup>`).join('');
-  if (file(keepA)) $('ma').value = keepA;
+    mfiles.filter((f) => f.family_label === g).map(option).join('')}</optgroup>`).join('');
+  $('ma').value = usable.some((f) => f.id === keepA) ? keepA : usable[0].id;
   pickA();
 }
 
 function option(f) {
+  if (f.refused) {
+    return `<option value="${esc(f.id)}" disabled title="${esc(f.refused)}">${esc(f.file)} — `
+      + `${esc(f.dtype)}, can't be used: ${esc(f.refused.split(':')[0])}</option>`;
+  }
   return `<option value="${esc(f.id)}">${esc(f.file)} — ${gb(f.bytes)} ${esc(f.dtype)}</option>`;
 }
 
@@ -82,16 +113,30 @@ function pickA() {
     $('mc').value = same.find((f) => f.id !== $('mb').value).id;
   }
   if (a) $('mtype').value = mtypes.includes(a.dtype) ? a.dtype : 'f16';
+  picker.refresh();
   sync();
 }
 
+// The model's name and the first LoRA's, file names without folder or extension.
+function bakeName() {
+  const a = file($('ma').value);
+  const first = picker.get()[0];
+  if (!a || !first) return '';
+  const lora = stem(first.name.split('/').pop());
+  return `${stem(a.file)}-${lora}${picker.get().length > 1 ? '-and-more' : ''}`;
+}
+
 function defaultName() {
+  if (baking()) return clean(bakeName());
   const a = file($('ma').value);
   const b = file($('mb').value);
   if (!a || !b) return '';
   const pct = Math.round(Number($('malpha').value) * 100);
-  const name = `${stem(a.file)}-${addDiff() ? 'plus' : 'x'}-${stem(b.file)}-${pct}`;
-  // The server's whitelist: letters, digits, space and - _ . ( ) +.
+  return clean(`${stem(a.file)}-${addDiff() ? 'plus' : 'x'}-${stem(b.file)}-${pct}`);
+}
+
+// The server's whitelist: letters, digits, space and - _ . ( ) +.
+function clean(name) {
   return name.replace(/[^A-Za-z0-9 \-_.()+]/g, '-').replace(/^[.\s]+/, '').slice(0, 120).trim();
 }
 
@@ -99,12 +144,22 @@ function sync() {
   const mode = $('mmode').value;
   const alpha = Number($('malpha').value);
   $('mcrow').hidden = !addDiff();
+  $('mbrow').hidden = baking();
+  $('malpharow').hidden = baking();
+  $('mlorarow').hidden = !baking();
+  $('malabel').textContent = baking() ? 'Model' : 'Model A';
+  if (!mrunning) $('mgo').textContent = baking() ? 'Bake' : 'Merge';
   $('mhelp').textContent = HELP[mode];
   $('malphalabel').textContent = addDiff() ? 'How much of the difference' : 'How much of B';
   $('malphaval').textContent = addDiff()
     ? `${alpha.toFixed(2)} × (B − C)`
     : `${Math.round((1 - alpha) * 100)}% A · ${Math.round(alpha * 100)}% B`;
   if (!nameTouched) $('mname').value = defaultName();
+
+  if (baking()) {
+    syncBake();
+    return;
+  }
 
   // Quality, said before the button is pressed rather than after.
   const picked = [['A', 'ma'], ['B', 'mb'], ...(addDiff() ? [['C', 'mc']] : [])]
@@ -128,6 +183,33 @@ function sync() {
   $('mgo').disabled = mrunning || !a || !b || (addDiff() && (!c || c.id === b.id));
 }
 
+// The bake's half of `sync`: what the source and the result type cost, what a
+// turbo LoRA still asks of the settings, and whether there's anything to bake.
+function syncBake() {
+  const a = file($('ma').value);
+  const ty = $('mtype').value;
+  const lines = [];
+  if (a?.unpack) {
+    lines.push(`${a.file} is stored as ${a.dtype}: the LoRAs are added to its weights `
+      + `unpacked to f16, which can't bring back what ${a.dtype} lost.`);
+  }
+  if (quantizedType(ty)) {
+    lines.push(ty === 'q8_0'
+      ? 'Saved as q8_0: baked at full precision, then quantized, close to lossless.'
+      : `Saved as ${ty}: baked at full precision, then quantized, which loses some `
+        + 'detail. q8_0 keeps nearly all of it, at about twice the size.');
+  }
+  const turbo = a && picker.turboFor(a.family);
+  if (turbo && picker.has(turbo.name)) {
+    lines.push(`${turbo.label} is a speed LoRA: the baked model still wants its `
+      + `${turbo.turbo.steps} steps and CFG ${turbo.turbo.cfg_scale}. Set them in its `
+      + 'per-model settings, since the Turbo switch won\'t know it.');
+  }
+  $('mwarn').hidden = !lines.length;
+  $('mwarn').textContent = lines.join(' ');
+  $('mgo').disabled = mrunning || !a || picker.get().length === 0;
+}
+
 async function startMerge() {
   if (mrunning) return;
   mrunning = true;
@@ -136,6 +218,10 @@ async function startMerge() {
   $('mstop').hidden = false;
   $('mstop').disabled = false;
   $('mstop').textContent = 'Stop';
+  if (baking()) {
+    await startBake();
+    return;
+  }
   setBusy('mgo', 'Merging…', 'merge');
   try {
     const pending = post('/merge', {
@@ -157,27 +243,66 @@ async function startMerge() {
       + (r.unpacked.length ? `Unpacked first: ${r.unpacked.map(esc).join(', ')}.<br>` : '')
       + 'It is in Installed, beside model A, and in the Image tab\'s model list.</div>';
     nameTouched = false;
-    loadInstalled();
+    filesWritten();
   } catch (e) {
-    const msg = String(e.message || e);
-    $('merr').textContent = msg.includes('cancelled by request')
-      ? 'Stopped. Nothing was written.'
-      : msg.includes('removed from the job queue')
-        ? 'Removed from the queue before it started.'
-        : msg;
+    failed(e);
   } finally {
-    mrunning = false;
-    $('mstop').hidden = true;
-    setIdle('mgo');
-    sync();
+    done();
+  }
+}
+
+function failed(e) {
+  const msg = String(e.message || e);
+  $('merr').textContent = msg.includes('cancelled by request')
+    ? 'Stopped. Nothing was written.'
+    : msg.includes('removed from the job queue')
+      ? 'Removed from the queue before it started.'
+      : msg;
+}
+
+function done() {
+  mrunning = false;
+  $('mstop').hidden = true;
+  setIdle('mgo');
+  sync();
+}
+
+async function startBake() {
+  setBusy('mgo', 'Baking…', 'bake');
+  try {
+    const pending = post('/bake', {
+      model: $('ma').value,
+      loras: picker.get(),
+      type: $('mtype').value,
+      name: $('mname').value.trim(),
+    });
+    soonJobs();
+    const r = await pending;
+    const mins = (r.ms / 60000).toFixed(1);
+    $('mresult').innerHTML =
+      `<div class="meta spaced"><b>Done in ${mins} min.</b><br>${esc(r.out)} · <b>${gb(r.bytes)}</b> ${esc(r.ty)}<br>`
+      + (r.lora_note ? `${esc(r.lora_note)}<br>` : '')
+      + 'It is in Installed, beside the model, and in the Image tab\'s model list. '
+      + 'Don\'t pick the same LoRAs on it again, or they count twice.</div>';
+    nameTouched = false;
+    filesWritten();
+  } catch (e) {
+    failed(e);
+  } finally {
+    done();
   }
 }
 
 export function initMerge() {
   $('mgo').addEventListener('click', startMerge);
-  $('mstop').addEventListener('click', () => cancelRun('mstop', 'merge'));
+  $('mstop').addEventListener('click', () => cancelRun('mstop', baking() ? 'bake' : 'merge'));
   $('ma').addEventListener('change', pickA);
-  for (const id of ['mmode', 'mb', 'mc', 'mtype']) $(id).addEventListener('change', sync);
+  for (const id of ['mb', 'mc', 'mtype']) $(id).addEventListener('change', sync);
+  // Bake needs one model, the merges two: the list's empty message differs.
+  $('mmode').addEventListener('change', loadMergeModels);
+  // A strength typed or a LoRA swapped inside a row: the name follows.
+  for (const ev of ['input', 'change']) $('mloras').addEventListener(ev, () => sync());
+  picker.init();
   $('malpha').addEventListener('input', sync);
   $('mname').addEventListener('input', () => { nameTouched = $('mname').value.trim() !== ''; });
   loadMergeModels();

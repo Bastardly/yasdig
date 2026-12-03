@@ -25,8 +25,8 @@
 //! scaled-fp8 input then has its scales folded ([`crate::foldscale`]), exactly as
 //! Convert does. Unpacking can't bring back what quantizing threw away, and a
 //! quantized *result* is rounded again; the page says both before the button is
-//! pressed. An INT8 convrot file is refused, as Convert refuses it: its weights
-//! are stored rotated and nothing in the converter knows it.
+//! pressed. A ComfyUI INT8 file is unpacked natively instead
+//! ([`crate::int8rot`]: scaled, its rotation undone); a packed W4 one is refused.
 //!
 //! ## Names
 //!
@@ -576,6 +576,9 @@ pub struct Candidate {
     /// Float elements, for the disk estimate.
     #[serde(skip)]
     elements: u64,
+    /// A ComfyUI INT8 file, unpacked natively rather than by sd-cli.
+    #[serde(skip)]
+    int8: bool,
     #[serde(skip)]
     slot: Slot,
 }
@@ -624,11 +627,12 @@ pub fn candidates(cfg: &Config) -> Vec<Candidate> {
         let unpack = t.tensors.iter().any(|x| {
             !is_direct(&x.dtype) && !matches!(x.dtype.as_str(), "i16" | "i32" | "i64" | "f64" | "bool")
         });
-        let refused = (dtype == "i8").then(|| {
-            "INT8 convrot: its weights are stored rotated, and neither the merge nor sd.cpp's \
-             converter can undo that"
-                .to_string()
-        });
+        let int8 = dtype == "i8";
+        let refused = match int8.then(|| crate::int8rot::check(&p.model)) {
+            Some(Ok(true)) | None => None,
+            Some(Ok(false)) => Some("INT8 without the ComfyUI configs that say how to unpack it".to_string()),
+            Some(Err(e)) => Some(format!("{e:#}")),
+        };
         let (slot, _) = crate::convert::image_slot(p);
         out.push(Candidate {
             id: crate::config::slash_name(&cfg.base_dir, &p.model),
@@ -641,6 +645,7 @@ pub fn candidates(cfg: &Config) -> Vec<Candidate> {
             unpack,
             refused,
             elements: t.tensors.iter().map(|x| x.elements()).sum(),
+            int8,
             slot,
         });
     }
@@ -696,6 +701,21 @@ pub struct Request {
     #[serde(rename = "type")]
     pub ty: String,
     pub name: String,
+}
+
+/// How a file the merge can't read directly becomes f16 in `work`: sd-cli's
+/// convert to a GGUF, or for an INT8 file the native unpack to a safetensors.
+fn unpack_plan(c: &Candidate, path: PathBuf, work: &Path, tag: &str) -> crate::convert::Plan {
+    crate::convert::Plan {
+        source: path,
+        slot: c.slot.flag(),
+        out: work.join(format!("{tag}-f16.{}", if c.int8 { "safetensors" } else { "gguf" })),
+        ty: "f16".into(),
+        source_bytes: c.bytes,
+        estimated_bytes: c.elements * 2,
+        native: false,
+        int8: c.int8,
+    }
 }
 
 /// Where sd-cli's unpacked copies and a quantized result's f16 stage live:
@@ -778,15 +798,7 @@ pub fn plan(cfg: &Config, req: &Request) -> Result<Plan> {
         .unwrap_or(0);
     let input = |c: &Candidate, tag: &str| -> Input {
         let path = cfg.resolve(&c.id);
-        let unpack = c.unpack.then(|| crate::convert::Plan {
-            source: path.clone(),
-            slot: c.slot.flag(),
-            out: work.join(format!("{stamp}-{tag}-f16.gguf")),
-            ty: "f16".into(),
-            source_bytes: c.bytes,
-            estimated_bytes: c.elements * 2,
-            native: false,
-        });
+        let unpack = c.unpack.then(|| unpack_plan(c, path.clone(), &work, &format!("{stamp}-{tag}")));
         Input { path, file: c.file.clone(), dtype: c.dtype.clone(), unpack }
     };
     let ia = input(a, "a");
@@ -802,6 +814,7 @@ pub fn plan(cfg: &Config, req: &Request) -> Result<Plan> {
             source_bytes: a.elements * 2,
             estimated_bytes: 0,
             native: false,
+            int8: false,
         }
     });
 
@@ -837,7 +850,7 @@ fn gb(b: u64) -> String {
     format!("{:.1} GB", b as f64 / 1e9)
 }
 
-fn check_space(work: &Path, out_dir: &Path, unpacked: u64, merged: u64, quantized: bool, final_q: u64) -> Result<()> {
+pub(crate) fn check_space(work: &Path, out_dir: &Path, unpacked: u64, merged: u64, quantized: bool, final_q: u64) -> Result<()> {
     let (Some(fw), Some(fo)) = (free_bytes(work), free_bytes(out_dir)) else {
         return Ok(()); // can't tell; the write itself will fail cleanly
     };
@@ -851,7 +864,7 @@ fn check_space(work: &Path, out_dir: &Path, unpacked: u64, merged: u64, quantize
         };
         if margin(need) > fw {
             bail!(
-                "this merge needs about {} free on that disk at its peak and {} is free",
+                "this needs about {} free on that disk at its peak and {} is free",
                 gb(margin(need)),
                 gb(fw)
             );
@@ -860,7 +873,7 @@ fn check_space(work: &Path, out_dir: &Path, unpacked: u64, merged: u64, quantize
         let work_need = unpacked + if quantized { merged } else { 0 };
         let out_need = if quantized { final_q } else { merged };
         if margin(work_need) > fw {
-            bail!("this merge needs about {} free under {} and {} is free", gb(margin(work_need)), work.display(), gb(fw));
+            bail!("this needs about {} free under {} and {} is free", gb(margin(work_need)), work.display(), gb(fw));
         }
         if margin(out_need) > fo {
             bail!("the result needs about {} free under {} and {} is free", gb(margin(out_need)), out_dir.display(), gb(fo));
@@ -927,6 +940,271 @@ pub fn stage_type(plan: &Plan) -> Float {
         "bf16" => Float::Bf16,
         _ => Float::F16,
     }
+}
+
+// ---- Bake in LoRAs -------------------------------------------------------------
+
+/// *Bake in LoRAs*: a copy of a model with LoRAs merged into its weights, so an
+/// always-on LoRA (a house style, a turbo LoRA) costs nothing per step.
+///
+/// sd-cli does the work, `-M convert` with `<lora:…>` tags in `-p`
+/// (`convert_model_in_memory`, `src/convert.cpp`), so the LoRA's key mapping is
+/// the one the renderer uses — Flux's fused q/k/v and every kohya spelling
+/// included — and its "(n / m) LoRA tensors have been applied" line is the
+/// same one [`crate::sd`] reports for a render.
+///
+/// It merges **a window at a time** (our patch
+/// `0002-convert-bake-in-windows.patch`): the model is registered at disk
+/// residency, as Stream from SSD renders it, and each ~2 GiB of tensors is
+/// read, merged and written before the next, so the peak is a window, not
+/// the model. The per-window "(n / m) applied" lines add up in
+/// [`crate::sd`]'s report as a merged render's groups do. Byte-identical to
+/// the whole-model bake (SDXL, 2026-12-03). At what width a tensor loads
+/// depends on the types: a quantized source loads as f16; a half-float one at
+/// its own width when the output keeps that type, else at f32 (so the delta is
+/// rounded once). So the bake always writes the source's own float type
+/// ([`bake_type`]) and a quantized result is a second, streamed sd-cli step.
+/// Measured 2026-12-03, windowed: SDXL (6.9 GB, f16) 15 s, 2.7 GB peak (7.3 GB
+/// whole); Krea 2 q8_0 (23.9 GB merged) 52 s, 5.9 GB peak (~26 GB whole).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct BakeRequest {
+    pub model: String,
+    pub loras: Vec<crate::config::LoraRef>,
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub name: String,
+}
+
+/// A bake, checked on the connection thread and handed to the worker.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BakePlan {
+    /// The model; `unpack` set for a scaled-fp8 one (below).
+    pub model: Input,
+    #[serde(skip)]
+    pub slot: &'static str,
+    pub loras: Vec<crate::config::LoraRef>,
+    /// What the user asked for.
+    pub ty: String,
+    /// The float type sd-cli's bake writes: `ty` itself, or the stage's type.
+    pub bake_ty: String,
+    /// Where the bake writes: `out`, or the stage a quantize reads.
+    pub baked: PathBuf,
+    pub out: PathBuf,
+    #[serde(skip)]
+    pub quantize: Option<crate::convert::Plan>,
+    /// The RAM the bake was estimated to need, for the error if it dies anyway.
+    pub ram: u64,
+}
+
+/// At most this many LoRAs in one bake — a guard on the request, not a limit
+/// anyone should meet.
+const MAX_BAKE_LORAS: usize = 8;
+
+/// The float type the bake step writes when the result is quantized: the
+/// source's own half type, so it loads at two bytes a weight. f16 for anything
+/// else (a quantized or f32 source).
+fn bake_type(dtype: &str) -> &'static str {
+    if dtype == "bf16" {
+        "bf16"
+    } else {
+        "f16"
+    }
+}
+
+/// What `load_model_into_memory` (`src/convert.cpp`) allocates for one tensor
+/// when the export is `dst`: a quantized source at f16, f32 as f32, a half one
+/// at its own width if the export keeps it and f32 if not.
+fn loaded_bytes(x: &crate::discover::TensorInfo, unpacked: bool, dst: &str) -> u64 {
+    let src = if unpacked && !is_direct(&x.dtype) { "f16" } else { x.dtype.as_str() };
+    let width = match src {
+        "f32" | "i32" => 4,
+        "f16" | "bf16" if src == dst => 2,
+        "f16" | "bf16" => 4,
+        "f64" | "i64" => 8,
+        "i16" => 2,
+        "bool" | "i8" | "u8" => 1,
+        _ => 2,
+    };
+    x.elements() * width
+}
+
+/// The whole model at its merge widths: what the bake held before it went
+/// window by window, and what the result's float stage weighs.
+fn bake_ram(t: &crate::discover::Tensors, unpacked: bool, dst: &str) -> u64 {
+    t.tensors.iter().map(|x| loaded_bytes(x, unpacked, dst)).sum()
+}
+
+/// The patch's `window_budget`: a window closes before a tensor that would
+/// take it past this, so it is this or one tensor bigger.
+const BAKE_WINDOW: u64 = 2 << 30;
+/// `stream_tensor_data`'s `memory_budget` for converted tensors in flight.
+const EXPORT_BUFFER: u64 = 1 << 30;
+
+/// The windowed bake's peak: a window twice (loaded, then staged for the LoRA
+/// graph), the export buffer and each LoRA twice (read, then its delta).
+/// Krea 2 q8_0 with a 0.2 GB LoRA: 5.8 GB estimated, 5.9 GB measured; SDXL
+/// 5.8 against 2.7 (its windows run under the budget).
+fn bake_peak(t: &crate::discover::Tensors, unpacked: bool, dst: &str, lora_bytes: u64) -> u64 {
+    let largest = t.tensors.iter().map(|x| loaded_bytes(x, unpacked, dst)).max().unwrap_or(0);
+    let window = largest.max(BAKE_WINDOW).min(bake_ram(t, unpacked, dst).max(largest));
+    2 * window + EXPORT_BUFFER + 2 * lora_bytes
+}
+
+/// Whether a file carries scaled-fp8 scales still to fold: a safetensors by
+/// name (`.scale_weight`, or `.weight_scale` beside no ComfyUI quant config),
+/// a GGUF by value, since a folded one keeps its scales at 1.
+fn has_scales(path: &Path, t: &crate::discover::Tensors) -> bool {
+    let named = t.tensors.iter().any(|x| {
+        x.name.ends_with(".scale_weight")
+            || x.name.strip_suffix(".weight_scale").is_some_and(|m| {
+                !t.tensors.iter().any(|y| y.name == format!("{m}.comfy_quant"))
+            })
+    });
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf")) {
+        named && crate::foldscale::pending(path).unwrap_or(1) > 0
+    } else {
+        named
+    }
+}
+
+/// What the system can give a process now, in bytes; `None` where unknown.
+fn free_ram() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut s: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        s.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: `s` is a zeroed out-struct with its length set, as the call requires.
+        return (unsafe { GlobalMemoryStatusEx(&mut s) } != 0).then_some(s.ullAvailPhys);
+    }
+    #[cfg(not(windows))]
+    crate::sd::available_ram()
+}
+
+/// sd.cpp's own headroom on RAM (`ramFits` keeps the same): the larger of
+/// 2 GiB and a tenth. The two measured bakes ran 0.5 and 1.5 GB over their
+/// tensors, the LoRA and the dequantize buffers.
+fn ram_margin(n: u64) -> u64 {
+    n + (n / 10).max(2 << 30)
+}
+
+pub fn plan_bake(cfg: &Config, req: &BakeRequest) -> Result<BakePlan> {
+    if req.loras.is_empty() {
+        bail!("pick at least one LoRA to bake in");
+    }
+    if req.loras.len() > MAX_BAKE_LORAS {
+        bail!("at most {MAX_BAKE_LORAS} LoRAs in one bake");
+    }
+    for l in &req.loras {
+        if !l.strength.is_finite() || l.strength.abs() > 4.0 {
+            bail!("a LoRA's strength has to be between -4 and 4 ({} has {})", l.name, l.strength);
+        }
+        if l.strength == 0.0 {
+            bail!("{} is at strength 0, which bakes nothing in — raise it or remove it", l.name);
+        }
+    }
+    if !output_types().contains(&req.ty.as_str()) {
+        bail!("'{}' is not a type a bake can be written as (one of: {})", req.ty, output_types().join(", "));
+    }
+    let name = req.name.strip_suffix(".safetensors").or_else(|| req.name.strip_suffix(".gguf")).unwrap_or(&req.name);
+    if !valid_name(name) {
+        bail!(
+            "'{name}' can't be a file name here — use letters, digits, spaces and - _ . ( ) +, \
+             not starting with a dot"
+        );
+    }
+    let all = candidates(cfg);
+    let m = all
+        .iter()
+        .find(|c| c.id == req.model)
+        .with_context(|| format!("'{}' is not an image model a LoRA can be baked into", req.model))?;
+    if let Some(why) = &m.refused {
+        bail!("{}: {why}", m.file);
+    }
+    let family = crate::config::ImageFamily::ALL
+        .iter()
+        .copied()
+        .find(|f| f.as_str() == m.family)
+        .context("the model's family is unknown")?;
+    cfg.check_loras(&req.loras, family)?;
+
+    let path = cfg.resolve(&m.id);
+    let dir = path.parent().context("the model has no folder")?.to_path_buf();
+    let quantized = !matches!(req.ty.as_str(), "f16" | "bf16");
+    let out = dir.join(format!("{name}.{}", if quantized { "gguf" } else { "safetensors" }));
+    if out.exists() {
+        bail!("{} already exists — pick another name, or delete it first", out.display());
+    }
+    let t = crate::discover::read_tensors(&path).with_context(|| format!("reading {}", m.file))?;
+
+    let work = work_dir(cfg);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    // A scaled-fp8 file holds its weights divided by a per-tensor scale that
+    // sd.cpp applies to the matmul's output (and `foldscale` folds in after a
+    // convert). A delta added to the raw weights would be multiplied by it too,
+    // so such a file is unpacked and folded first, and the bake reads that. An
+    // INT8 file is unpacked natively: sd-cli can't read its weights at all.
+    let scaled = !m.int8 && has_scales(&path, &t);
+    let unpack = (scaled || m.int8).then(|| unpack_plan(m, path.clone(), &work, &format!("{stamp}-bake-src")));
+    let unpacked = scaled || m.int8;
+    let dtype = if unpacked { "f16" } else { m.dtype.as_str() };
+    let bake_ty = if quantized { bake_type(dtype).to_string() } else { req.ty.clone() };
+    let baked = if quantized { work.join(format!("{stamp}-baked-{bake_ty}.safetensors")) } else { out.clone() };
+    let quantize = quantized.then(|| crate::convert::Plan {
+        source: baked.clone(),
+        slot: m.slot.flag(),
+        out: out.clone(),
+        ty: req.ty.clone(),
+        source_bytes: m.elements * 2,
+        estimated_bytes: 0,
+        native: false,
+        int8: false,
+    });
+
+    // RAM: a window of the model at a time, so even Qwen-Image at f16 (~41 GB
+    // whole) fits on a 32 GB machine. Checked all the same: a busy one can lack even that.
+    let lora_bytes: u64 = req
+        .loras
+        .iter()
+        .map(|l| std::fs::metadata(cfg.lora_dir().join(&l.name)).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let ram = bake_peak(&t, unpacked, &bake_ty, lora_bytes);
+    if let Some(free) = free_ram() {
+        if ram_margin(ram) > free {
+            bail!(
+                "baking LoRAs into {} reads the model a piece at a time, which needs about {} with headroom, \
+                 and {} is free. Close other programs to free some.",
+                m.file,
+                gb(ram_margin(ram)),
+                gb(free)
+            );
+        }
+    }
+    // Disk: an unpacked source beside the bake, then the stage beside the result.
+    let unpacked_bytes = if unpacked { m.elements * 2 } else { 0 };
+    let float_bytes = m.elements * if bake_ty == "f32" { 4 } else { 2 };
+    let final_q = if quantized {
+        crate::convert::weight_type(&req.ty).map(|ty| crate::convert::estimate(&t, ty)).unwrap_or(float_bytes)
+    } else {
+        0
+    };
+    std::fs::create_dir_all(&work).with_context(|| format!("creating {}", work.display()))?;
+    check_space(&work, &dir, unpacked_bytes, float_bytes, quantized, final_q)?;
+
+    Ok(BakePlan {
+        model: Input { path, file: m.file.clone(), dtype: m.dtype.clone(), unpack },
+        slot: m.slot.flag(),
+        loras: req.loras.clone(),
+        ty: req.ty.clone(),
+        bake_ty,
+        baked,
+        out,
+        quantize,
+        ram,
+    })
 }
 
 #[cfg(test)]
@@ -1157,5 +1435,57 @@ mod tests {
         for q in &t[2..] {
             assert!(crate::convert::weight_type(q).is_some(), "{q}");
         }
+    }
+
+    fn tensors(list: &[(&str, u64)]) -> crate::discover::Tensors {
+        crate::discover::Tensors {
+            tensors: list
+                .iter()
+                .map(|(dtype, n)| crate::discover::TensorInfo { name: String::new(), shape: vec![*n], dtype: dtype.to_string() })
+                .collect(),
+            layout: crate::discover::Layout::PyTorch,
+            arch: None,
+            version: None,
+        }
+    }
+
+    /// Transcribes `load_model_into_memory`: a quantized source loads at f16,
+    /// a half one at its own width only when the export keeps its type.
+    #[test]
+    fn a_bake_holds_what_sd_cpp_loads() {
+        let half = tensors(&[("f16", 1000), ("f32", 10)]);
+        assert_eq!(bake_ram(&half, false, "f16"), 2000 + 40);
+        assert_eq!(bake_ram(&half, false, "bf16"), 4000 + 40, "a type change merges in f32");
+        let q = tensors(&[("q8_0", 1000), ("f32", 10)]);
+        assert_eq!(bake_ram(&q, false, "f16"), 2000 + 40);
+        let fp8 = tensors(&[("f8_e4m3", 1000)]);
+        assert_eq!(bake_ram(&fp8, true, "f16"), 2000, "unpacked first, to f16");
+    }
+
+    /// The windowed bake's peak follows the window, not the model: a 26 GB
+    /// model costs what a 6 GB one does, and a tensor bigger than the window
+    /// is a window of its own.
+    #[test]
+    fn a_bake_peaks_at_a_window_not_the_model() {
+        let (w, e) = (BAKE_WINDOW, EXPORT_BUFFER);
+        let big = tensors(&[("q8_0", 6_500_000_000), ("q8_0", 6_500_000_000)]);
+        assert_eq!(bake_peak(&big, false, "f16", 100), 2 * 13_000_000_000 + e + 200, "one tensor past the window");
+        let many = tensors(&[("f16", 100_000_000); 130]);
+        assert_eq!(bake_ram(&many, false, "f16"), 26_000_000_000);
+        assert_eq!(bake_peak(&many, false, "f16", 0), 2 * w + e);
+        let small = tensors(&[("f16", 1000)]);
+        assert_eq!(bake_peak(&small, false, "f16", 0), 2 * 2000 + e, "never more than the model");
+    }
+
+    /// The bake writes the source's own half type, so it never loads at f32
+    /// on the way to a quantized result.
+    #[test]
+    fn a_quantized_bake_is_staged_at_the_sources_own_width() {
+        assert_eq!(bake_type("bf16"), "bf16");
+        assert_eq!(bake_type("f16"), "f16");
+        assert_eq!(bake_type("q8_0"), "f16");
+        assert_eq!(bake_type("f32"), "f16");
+        let half = tensors(&[("bf16", 1000)]);
+        assert_eq!(bake_ram(&half, false, bake_type("bf16")), 2000);
     }
 }
