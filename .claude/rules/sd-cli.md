@@ -53,6 +53,11 @@ The box offers a 3 GB reserve on a lost device and **saves it at once**, then ca
 `adoptSaved` so Settings' snapshot moves. **Offered once, never stepped up.**
 `parse_shortfall` reads the need/budget line (by label); `budgetStarved` offers *Stop
 keeping the card free*; `parse_encoder_on_card` and `-r` count are named in the box.
+**Other programs on the card are named** (`OutOfMemory.others`, `other_gpu_users`, Linux
+only, by choice): `/proc/*/fd` links into `/dev/dri/`, their fdinfo summed per DRM client
+on the card's `drm-pdev` (`vram_kib`; a desktop process has an iGPU client too), ≥ 512
+MB, top three. `comm` only, never `cmdline` (paths, tokens); `esc`'d on the page. Another
+user's processes (ollama's service) can't be read, so the list is never "everything".
 
 **Reopening does not restore Memory** (it describes this machine now, not the picture).
 

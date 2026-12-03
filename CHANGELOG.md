@@ -7,6 +7,9 @@ What changed in each release of yasdig. Each release's executables are on the
 
 ### Added
 
+- **Out of GPU memory names what else is on the card** (Linux): programs of yours
+  holding over 0.5 GB of it, such as another app's language model, with how much each
+  holds. Closing them is often the whole fix.
 - **Bake in LoRAs** (Models → Merge, a third method): write a copy of a model with
   LoRAs merged into its weights, so a LoRA you always use (a house style, a turbo
   LoRA) no longer has to be picked, and costs nothing when the model loads or at

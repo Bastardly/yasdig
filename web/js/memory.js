@@ -171,6 +171,9 @@ export function showError(el, msg, oom, opts = {}) {
     ${oom.need_device_mb != null && oom.avail_device_mb != null
       ? `<p class="sub">Needed ${GB(oom.need_device_mb * 1e6)}; the card had ${GB(oom.avail_device_mb * 1e6)} free${
         oom.avail_budget_mb != null ? ` (budget ${GB(oom.avail_budget_mb * 1e6)})` : ''}.</p>` : ''}
+    ${oom.others?.length
+      ? `<p class="sub">Other programs using the card: ${oom.others.map((u) => `${esc(u.name)} ${GB(u.bytes)}`).join(', ')
+      }. Closing them frees that memory.</p>` : ''}
     ${oom.kind === 'ram' && oom.ram_free != null
       ? `<p class="sub">System RAM free now: ${GB(oom.ram_free)}.</p>` : ''}
     <div class="oomopts">${opt.map(([label, why], i) => `

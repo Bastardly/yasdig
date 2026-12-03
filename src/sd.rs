@@ -989,6 +989,7 @@ impl<'a> SdRunner<'a> {
                     gtt_total: gtt().map(|g| g.0),
                     gtt_free: gtt().map(|g| g.0.saturating_sub(g.1)),
                     encoder_on_card_mb: out_tail.iter().find_map(|l| parse_encoder_on_card(l)),
+                    others: if gpu { other_gpu_users() } else { Vec::new() },
                     // Read after the child is gone, so its own memory is back.
                     ram_free: available_ram(),
                     label: label.to_string(),
@@ -1137,6 +1138,9 @@ pub struct OutOfMemory {
     /// MB of text encoder sd.cpp kept on the card for the whole run, off its
     /// "total params memory size" line — only needed for the first seconds.
     pub encoder_on_card_mb: Option<f64>,
+    /// Other programs holding the most memory on the card when it ran out
+    /// ([`other_gpu_users`]); empty for system memory and off Linux.
+    pub others: Vec<GpuUser>,
     #[serde(skip)]
     pub label: String,
     #[serde(skip)]
@@ -1165,7 +1169,14 @@ impl std::fmt::Display for OutOfMemory {
             (_, _, "auto") => "Set Memory to System RAM: the weights then wait in RAM and the whole card is free for the work.",
             _ => "Try a smaller size, Stream from SSD, or a smaller file of the model.",
         };
-        write!(f, "sd-cli {} ran out of {what} {when}. {fix}\n{}", self.label, self.log)
+        let others = if self.others.is_empty() {
+            String::new()
+        } else {
+            let list: Vec<String> =
+                self.others.iter().map(|u| format!("{} {:.1} GB", u.name, u.bytes as f64 / 1e9)).collect();
+            format!(" Other programs using the card: {}. Closing them frees that memory.", list.join(", "))
+        };
+        write!(f, "sd-cli {} ran out of {what} {when}.{others} {fix}\n{}", self.label, self.log)
     }
 }
 
@@ -1269,7 +1280,7 @@ pub fn vram() -> Option<u64> {
 fn held_vram_note() -> String {
     let own = std::fs::read_dir("/proc/self/fdinfo").ok().map(|dir| {
         let texts: Vec<String> = dir.flatten().filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect();
-        own_vram_kib(texts.iter().map(String::as_str))
+        vram_kib(texts.iter().map(String::as_str), None)
     });
     let read = |p: PathBuf| -> Option<u64> { std::fs::read_to_string(p).ok()?.trim().parse().ok() };
     // The card with the most VRAM, as `vram` and `gtt` pick it.
@@ -1290,10 +1301,86 @@ fn held_vram_note() -> String {
     }
 }
 
+/// Another program holding memory on the card, for the out-of-memory box: its
+/// name (`/proc/<pid>/comm`) and its VRAM in bytes. The name only, never the
+/// command line, which can carry paths or a token.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GpuUser {
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// Programs below this aren't named: a desktop's compositor and browser hold
+/// a few hundred MB on any card, and naming them would only be noise.
+#[cfg(target_os = "linux")]
+const GPU_USER_MIN: u64 = 512 << 20;
+
+/// The other programs holding the most VRAM on the card yasdig renders on
+/// (the one with the most VRAM, as [`gtt`] picks it), largest first, at most
+/// three. Read once sd-cli has exited, so it isn't among them. Linux only, and
+/// only this user's own programs: `/proc/<pid>/fdinfo` of another user's (a
+/// service such as ollama) can't be read, so the box says "that yasdig can
+/// see". Measured 2026-12-03: Soltgame's Gemma 12B held 10.5 GB and Krea 2 was
+/// pushed into a GTT it didn't fit.
+#[cfg(target_os = "linux")]
+pub fn other_gpu_users() -> Vec<GpuUser> {
+    let Some(pdev) = card_pdev() else { return Vec::new() };
+    let me = std::process::id().to_string();
+    let mut users: Vec<GpuUser> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.to_string();
+            if !pid.bytes().all(|b| b.is_ascii_digit()) || pid == me {
+                return None;
+            }
+            let proc = e.path();
+            // Only the descriptors that are a DRM device: a browser has
+            // thousands of others, and their fdinfo says nothing here.
+            let texts: Vec<String> = std::fs::read_dir(proc.join("fd"))
+                .ok()?
+                .flatten()
+                .filter(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| t.starts_with("/dev/dri/")))
+                .filter_map(|fd| std::fs::read_to_string(proc.join("fdinfo").join(fd.file_name())).ok())
+                .collect();
+            let bytes = vram_kib(texts.iter().map(String::as_str), Some(&pdev)) * 1024;
+            (bytes >= GPU_USER_MIN).then(|| {
+                let name = std::fs::read_to_string(proc.join("comm")).unwrap_or_default().trim().to_string();
+                GpuUser { name: if name.is_empty() { format!("process {pid}") } else { name }, bytes }
+            })
+        })
+        .collect();
+    users.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    users.truncate(3);
+    users
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn other_gpu_users() -> Vec<GpuUser> {
+    Vec::new()
+}
+
+/// The PCI address of the card with the most VRAM (`0000:03:00.0`), as an
+/// fdinfo's `drm-pdev` names it.
+#[cfg(target_os = "linux")]
+fn card_pdev() -> Option<String> {
+    let read = |p: PathBuf| -> Option<u64> { std::fs::read_to_string(p).ok()?.trim().parse().ok() };
+    let device = std::fs::read_dir("/sys/class/drm")
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join("device"))
+        .filter_map(|d| Some((read(d.join("mem_info_vram_total"))?, d)))
+        .max_by_key(|(vram, _)| *vram)?
+        .1;
+    Some(std::fs::canonicalize(device).ok()?.file_name()?.to_str()?.to_string())
+}
+
 /// A process's VRAM in KiB from its `fdinfo` files: each DRM client once
 /// (several descriptors can share one), `drm-memory-vram` or the newer
-/// `drm-resident-vram`.
-fn own_vram_kib<'a>(fdinfos: impl Iterator<Item = &'a str>) -> u64 {
+/// `drm-resident-vram`. With `pdev`, only that card's (`drm-pdev`): a desktop
+/// process holds a client on the integrated GPU too.
+fn vram_kib<'a>(fdinfos: impl Iterator<Item = &'a str>, pdev: Option<&str>) -> u64 {
     let mut seen = HashSet::new();
     let mut total = 0;
     for text in fdinfos {
@@ -1301,6 +1388,9 @@ fn own_vram_kib<'a>(fdinfos: impl Iterator<Item = &'a str>) -> u64 {
             text.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().trim_end_matches("KiB").trim().to_string())
         };
         let Some(id) = field("drm-client-id:") else { continue };
+        if pdev.is_some_and(|p| field("drm-pdev:").as_deref() != Some(p)) {
+            continue;
+        }
         let kib = field("drm-memory-vram:").or_else(|| field("drm-resident-vram:"));
         if let Some(kib) = kib.and_then(|k| k.parse::<u64>().ok()) {
             if seen.insert(id) {
@@ -3015,7 +3105,11 @@ binary = "/opt/sd-cli"
         let a = "pos:\t0\ndrm-driver:\tamdgpu\ndrm-client-id:\t7\ndrm-memory-vram:\t9784 KiB\n";
         let b = "drm-client-id:\t8\ndrm-resident-vram:\t12 KiB\n";
         let plain = "pos:\t0\nflags:\t02\n";
-        assert_eq!(own_vram_kib([a, a, b, plain].into_iter()), 9796);
+        assert_eq!(vram_kib([a, a, b, plain].into_iter(), None), 9796);
+        // Another program's, on the card only: its iGPU client doesn't count.
+        let card = "drm-pdev:\t0000:03:00.0\ndrm-client-id:\t9\ndrm-memory-vram:\t10529664 KiB\n";
+        let igpu = "drm-pdev:\t0000:0e:00.0\ndrm-client-id:\t10\ndrm-memory-vram:\t512 KiB\n";
+        assert_eq!(vram_kib([card, igpu].into_iter(), Some("0000:03:00.0")), 10529664);
     }
 
     #[test]

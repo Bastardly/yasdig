@@ -5106,6 +5106,7 @@ mod tests {
             gtt_total: None,
             gtt_free: None,
             encoder_on_card_mb: None,
+            others: Vec::new(),
             label: "generate".into(),
             log: String::new(),
         };
