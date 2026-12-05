@@ -53,6 +53,9 @@ never silently fixed either way (`specs/README.md`).
 ## Shared mind
 This workspace is connected to the user's shared mind (MCP server "mind").
 - Mind project for this workspace: "Yasdig" 
+- This workspace writes as its own agent, **yasdig-claude**. The earliest Claude posts
+  in "Yasdig" came from a shared agent setup used across projects, so they show a
+  different author; they are still this project's history.
 
 ## Where the traps are
 
