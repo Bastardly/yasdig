@@ -2214,7 +2214,7 @@ impl Engine {
         // 1) Distilled generation at base resolution.
         let t = Instant::now();
         let ref_side = Some(self.cfg.settings().reference_size);
-        let cond = crate::layout::conditioned(tpl, &prompt, (tpl.width, tpl.height), &vars, seed)?;
+        let cond = crate::layout::conditioned(tpl, &prompt, (tpl.width, tpl.height), &vars, seed, &self.cast_looks(tpl))?;
         sd.txt2img(tpl, &cond, neg, seed, &lowres, &refs, ref_side)?;
         let gen_ms = t.elapsed().as_millis();
         // Read now: an ESRGAN enlarge below is another sd-cli run, which resets it.
@@ -2488,7 +2488,7 @@ impl Engine {
         //    run at, which after step 1 is the source's size and not the
         //    original's.
         let t = Instant::now();
-        let cond = crate::layout::conditioned(&profile, &prompt, (fw, fh), &vars, seed)?;
+        let cond = crate::layout::conditioned(&profile, &prompt, (fw, fh), &vars, seed, &self.cast_looks(&profile))?;
         self.sd().img2img(
             &profile,
             &cond,
@@ -3479,7 +3479,7 @@ impl Engine {
         let prompt = pass_prompt(over.refine_prompt.as_deref(), &p.prompt, &vars, p.seed)?;
         // The boxes around whichever caption this pass runs, at the picture's
         // own size (`crate::layout`).
-        let prompt = crate::layout::conditioned(&p.profile, &prompt, (p.raw_w, p.raw_h), &vars, p.seed)?;
+        let prompt = crate::layout::conditioned(&p.profile, &prompt, (p.raw_w, p.raw_h), &vars, p.seed, &self.cast_looks(&p.profile))?;
 
         // Uncached: a finishing pass is the quality rung (`Profile::uncached`).
         let t = Instant::now();
@@ -3783,6 +3783,24 @@ impl Engine {
         Ok(result)
     }
 
+    /// The cast looks `profile`'s picks put before its prompt, by name, for
+    /// the layout writers to move into the boxes that hold those characters
+    /// (`layout::Look`). Best effort: a gone entry is skipped here, as the
+    /// pass's prompt already holds whatever words it had.
+    fn cast_looks(&self, profile: &Profile) -> Vec<crate::layout::Look> {
+        if profile.layout.as_ref().is_none_or(|l| l.items.is_empty()) {
+            return Vec::new();
+        }
+        let store = crate::cast::CastStore::of(&self.cfg);
+        profile
+            .cast
+            .iter()
+            .filter(|p| p.words)
+            .filter_map(|p| store.load(&p.id).ok())
+            .filter_map(|e| Some(crate::layout::Look { paragraph: crate::cast::look_paragraph(&e.name, &e.look)?, name: e.name }))
+            .collect()
+    }
+
     /// A Refine's references, checked and copied into scratch as
     /// `{stem}-ref1.png` onward — never adopted, invariant 8 — and shrunk to
     /// the model's size like a generation's. Refused on a model that can't
@@ -3826,7 +3844,7 @@ impl Engine {
         set_memory(&mut p.profile, req.memory.as_deref())?;
         if !p.profile.family.takes_references() {
             bail!(
-                "Edit needs a model that takes reference images (Flux.2 Klein); this \
+                "Edit needs a model that takes reference images (Flux.2 Klein, FLUX.3 Klein, H3 Image, Ideogram 4.6); this \
                  image was made with a {} model",
                 p.profile.family.label()
             );
@@ -4074,7 +4092,7 @@ impl Engine {
         // At the size the diffusion runs at, which is the init's, not the
         // picture's: a box is pixels of the canvas being drawn.
         let size = image::image_dimensions(&init).with_context(|| format!("reading {}", init.display()))?;
-        let prompt = crate::layout::conditioned(&p.profile, &prompt, size, &vars, p.seed)?;
+        let prompt = crate::layout::conditioned(&p.profile, &prompt, size, &vars, p.seed, &self.cast_looks(&p.profile))?;
         let t = Instant::now();
         sd.img2img(
             &p.profile.uncached(),

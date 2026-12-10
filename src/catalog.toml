@@ -316,12 +316,74 @@ slot = "llm"
 url = "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q8_0.gguf"
 dest = "text_encoders/Qwen3VL-8B-Instruct-Q8_0.gguf"
 bytes = 8709519456
+sha256 = "0d264b3941185d00a74f75c4245521dae088ff1efc90ab8d1754e83f5844adb0"
 
 [[entry.file]]
 slot = "vae"
 url = "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors"
 dest = "vae/qwen_image_2.1_vae_bf16.safetensors"
 bytes = 675509688
+
+# Ideogram 4.6 dev: leejet's GGUFs, the converter sd.cpp's own docs point at
+# (checked 2026-12-10). Ideogram's own repos are gated, so the encoder is Qwen's
+# (Qwen-Image 2.1's file) and the Flux.2 VAE comes from Comfy-Org's ungated
+# Ideogram 4 repo, the same bytes as Klein's and MOSS's. Its licence is
+# Ideogram's non-commercial one (commercial use under US$1M a year).
+[[entry]]
+id = "ideogram-46-q8"
+family = "ideogram_46"
+label = "Ideogram 4.6 dev (Q8_0 GGUF)"
+card_gb = 20
+recommended = true
+note = "About 20 GB on the card. A 9B model that edits from reference pictures (References), follows long compositions and letters well. 12 steps at CFG 1. Its licence limits commercial use: read it before you use it."
+
+[[entry.file]]
+slot = "model"
+url = "https://huggingface.co/leejet/Ideogram-4.6-dev-GGUF/resolve/main/ideogram_4.6-Q8_0.gguf"
+dest = "diffusion_models/ideogram_4.6-Q8_0.gguf"
+bytes = 10140666976
+
+[[entry.file]]
+slot = "llm"
+url = "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q8_0.gguf"
+dest = "text_encoders/Qwen3VL-8B-Instruct-Q8_0.gguf"
+bytes = 8709519456
+sha256 = "0d264b3941185d00a74f75c4245521dae088ff1efc90ab8d1754e83f5844adb0"
+
+[[entry.file]]
+slot = "vae"
+url = "https://huggingface.co/Comfy-Org/Ideogram-4/resolve/main/vae/flux2-vae.safetensors"
+dest = "vae/flux2-vae.safetensors"
+bytes = 336211292
+sha256 = "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"
+
+[[entry]]
+id = "ideogram-46-q4"
+family = "ideogram_46"
+label = "Ideogram 4.6 dev (Q4_K_M GGUF)"
+card_gb = 12
+recommended = true
+recommend_below_gb = 20
+note = "About 12 GB on the card: Ideogram 4.6 and its encoder at 4 bits, for a 16 GB card. Some detail and lettering is lost against Q8_0. Its licence limits commercial use: read it before you use it."
+
+[[entry.file]]
+slot = "model"
+url = "https://huggingface.co/leejet/Ideogram-4.6-dev-GGUF/resolve/main/ideogram_4.6-Q4_K_M.gguf"
+dest = "diffusion_models/ideogram_4.6-Q4_K_M.gguf"
+bytes = 5808999520
+
+[[entry.file]]
+slot = "llm"
+url = "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/main/Qwen3VL-8B-Instruct-Q4_K_M.gguf"
+dest = "text_encoders/Qwen3VL-8B-Instruct-Q4_K_M.gguf"
+bytes = 5027784800
+
+[[entry.file]]
+slot = "vae"
+url = "https://huggingface.co/Comfy-Org/Ideogram-4/resolve/main/vae/flux2-vae.safetensors"
+dest = "vae/flux2-vae.safetensors"
+bytes = 336211292
+sha256 = "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3"
 
 # MOSS-Image: Comfy-Org's official repack, in two precisions (checked
 # 2026-10-20). The INT8 file is ComfyUI's `int8_tensorwise` + convrot, which

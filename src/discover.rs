@@ -501,7 +501,7 @@ impl Role {
             Role::Llm(LlmKind::Qwen3 { dim: 4096 }) => "Qwen3-8B text encoder — Flux.2 Klein 9B".into(),
             Role::Llm(LlmKind::Qwen3 { dim }) => format!("Qwen3 text encoder ({dim} wide)"),
             Role::Llm(LlmKind::Qwen3Vl { dim: 2560 }) => "Qwen3-VL-4B text encoder — Krea 2".into(),
-            Role::Llm(LlmKind::Qwen3Vl { dim: 4096 }) => "Qwen3-VL-8B text encoder — Qwen-Image 2.1".into(),
+            Role::Llm(LlmKind::Qwen3Vl { dim: 4096 }) => "Qwen3-VL-8B text encoder — Qwen-Image 2.1, Ideogram 4.6".into(),
             Role::Llm(LlmKind::Qwen3Vl { dim: 5120 }) => {
                 "Qwen3-VL-32B text encoder — MiniMax H3 (video) and H3 Image".into()
             }
@@ -1390,6 +1390,19 @@ fn image_model(t: &Tensors) -> Option<Role> {
     let bundled = (t.has("first_stage_model.") || t.has("vae.decoder."))
         && (t.has("cond_stage_model.") || t.has("conditioner.") || t.has("text_encoders."));
     let image = |family| Some(Role::Image { family, bundled });
+
+    // Ideogram 4.6, sd.cpp's pair (`get_sd_version`, checked before every other
+    // family there): the reference-image path 4.6 added. It also keeps Ideogram
+    // 4's `embed_image_indicator`, so 4 is told apart only after it. Read off
+    // leejet's Q8_0 GGUF and Comfy-Org's INT8 Ideogram 4 (bare names, 2026-12-10).
+    if t.has("reference_latent_indicator.weight") && t.has("ref_latent_proj.weight") {
+        return image(ImageFamily::Ideogram46);
+    }
+    if t.has("embed_image_indicator.weight") {
+        return Some(Role::Unsupported(
+            "an Ideogram 4 transformer (it needs a second, unconditional model; Ideogram 4.6 is the one yasdig runs)".into(),
+        ));
+    }
 
     // H3 Image is H3's transformer without the audio half: the video patch
     // projection and the text `condition_proj`, and no `audio_patch_proj` —
@@ -2843,6 +2856,30 @@ mod tests {
         let vae_fits = |f: ImageFamily, r: Role| f.slots().iter().any(|s| s.key == "vae" && (s.fits)(&r));
         assert!(!vae_fits(ImageFamily::QwenImage21, Role::Vae(VaeKind::Wan21)));
         assert!(!vae_fits(ImageFamily::QwenImage, Role::Vae(VaeKind::QwenImage21)));
+    }
+
+    /// Ideogram 4.6 off leejet's Q8_0 GGUF (bare names, GGML order), and
+    /// Ideogram 4 — which 4.6 keeps every marker of — named, not run.
+    #[test]
+    fn ideogram_46_is_read_and_ideogram_4_is_named() {
+        let four = [
+            ("embed_image_indicator.weight", &[4608u64, 2][..]),
+            ("input_proj.weight", &[128, 4608]),
+            ("layers.0.attention.qkv.weight", &[4608, 13824]),
+            ("llm_cond_proj.weight", &[53248, 4608]),
+        ];
+        let mut six = four.to_vec();
+        six.push(("ref_latent_proj.weight", &[512, 4608]));
+        six.push(("reference_latent_indicator.weight", &[4608, 2]));
+        let dit = Tensors { layout: Layout::Ggml, ..t(&six) };
+        assert_eq!(classify(&dit), Role::Image { family: ImageFamily::Ideogram46, bundled: false });
+        assert!(matches!(classify(&Tensors { layout: Layout::Ggml, ..t(&four) }), Role::Unsupported(w) if w.contains("Ideogram 4 ")));
+        // Qwen-Image 2.1's encoder and the Klein/MOSS VAE.
+        let fits = |key: &str, r: Role| ImageFamily::Ideogram46.slots().iter().any(|s| s.key == key && (s.fits)(&r));
+        assert!(fits("llm", Role::Llm(LlmKind::Qwen3Vl { dim: 4096 })));
+        assert!(!fits("llm", Role::Llm(LlmKind::Qwen3 { dim: 4096 })));
+        assert!(fits("vae", Role::ImageVae(ImageVaeKind::Flux2)));
+        assert!(ImageFamily::Ideogram46.takes_references() && ImageFamily::Ideogram46.runnable());
     }
 
     /// MOSS-Image's parts, off the released files' headers: leejet's SFT GGUF

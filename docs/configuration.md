@@ -145,6 +145,24 @@ research licence — read it on the model's page before you use it:
 | the VAE | [`qwen_image_2.1_vae_bf16.safetensors`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/vae) — its own; the Wan VAEs don't decode it |
 | the turbo LoRA (optional) | [`qwen_image_2.1_turbo_lora_avg_rank_178_bf16.safetensors`](https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/loras), into `models/loras/` |
 
+**Ideogram 4.6** — about 20 GB with the Q8_0 picks, 12 GB with the Q4_K_M ones. A 9B
+model that edits from reference pictures (References, and the viewer's **Edit**),
+follows long, structured prompts and letters well; 12 steps at CFG 1. It shares
+Qwen-Image 2.1's text encoder and the Flux.2 VAE with Klein and MOSS-Image. Prompt
+weights like `(word:1.2)` are read as plain text by this model. Ideogram's own repos
+are gated, so these are ungated copies. Its licence limits commercial use — read it
+on [Ideogram's model page](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev) before
+you use it:
+
+| file | where to get it |
+|---|---|
+| the model | [GGUF](https://huggingface.co/leejet/Ideogram-4.6-dev-GGUF/tree/main) (`Q8_0`, 10.1 GB, or `Q4_K_M`, 5.8 GB) |
+| the text encoder — Qwen3-VL-8B | [GGUF](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/tree/main) (`Q8_0`, 8.7 GB, or `Q4_K_M`, 5.0 GB; not the `mmproj` file) |
+| the VAE | [`flux2-vae.safetensors`](https://huggingface.co/Comfy-Org/Ideogram-4/tree/main/vae) — the same file as Klein's |
+
+Ideogram 4 (the earlier release, which needs a second, unconditional model) is
+recognised and named by `doctor` but not run.
+
 **Iris-3B** — about 8 GB. A 3B model that draws in pixel space, so it has no VAE: the
 model and its text encoder are all it needs. Its recipe loads it as q8_0
 (`weight_type`). Two releases with identical tensors: **Turbo** (`turbo/`, BF16,

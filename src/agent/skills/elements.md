@@ -1,6 +1,6 @@
 ---
 id: elements
-families: [flux, flux_schnell, flux2_klein_4b, flux2_klein_9b, flux3_klein, flux3_klein_base, z_image, krea2, qwen_image, qwen_image_21, iris, moss_image]
+families: [flux, flux_schnell, flux2_klein_4b, flux2_klein_9b, flux3_klein, flux3_klein_base, z_image, krea2, qwen_image, qwen_image_21, iris, moss_image, ideogram_46]
 modes: [chat, plan, critique]
 priority: 55
 ---

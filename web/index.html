@@ -47,7 +47,7 @@
   <div class="workspace" id="tab-image">
   <nav class="wsrail" aria-label="Image">
     <button type="button" class="btn btn-choice railbtn" data-panel="img-prompt">Prompts</button>
-    <!-- MOSS-Image only (`layout` on /models): shown by syncLayout. -->
+    <!-- MOSS-Image and Ideogram 4.6 (`layout` on /models): shown by syncLayout. -->
     <button type="button" class="btn btn-choice railbtn" data-panel="img-layout" hidden>Layout</button>
     <button type="button" class="btn btn-choice railbtn" data-panel="img-models">Models</button>
     <button type="button" class="btn btn-choice railbtn" data-panel="img-gen">Generation</button>
@@ -87,7 +87,7 @@
   </nav>
   <!-- The picture: the latest result, fitted. A click opens Refine & adjust. -->
   <div class="stage" id="result" data-empty="Generate to see a picture here"></div>
-  <!-- MOSS-Image's layout boxes (layout.js): a switch over the stage between
+  <!-- Layout boxes for MOSS-Image and Ideogram 4.6 (layout.js): a switch over the stage between
        the picture and a frame at the next Generate's shape, on which the boxes
        are drawn — the last picture dimmed under it when the shapes match.
        Beside #result, not in it: render() rewrites the stage's contents. -->

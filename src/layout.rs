@@ -1,4 +1,6 @@
-//! Layout boxes: where things go in a MOSS-Image picture, and what they are.
+//! Layout boxes: where things go in a MOSS-Image or Ideogram 4.6 picture, and
+//! what they are. Each family has its own schema; the boxes are shared, and
+//! [`compose_ideogram`] is Ideogram's writer (size-free 0..1000 boxes).
 //!
 //! MOSS-Image reads a **JSON layout** as its prompt — a scene caption plus a
 //! flat list of items, each a label, a caption, the words to render for a text
@@ -132,6 +134,100 @@ fn bbox(rect: [f64; 4], w: u32, h: u32) -> [i64; 4] {
     b
 }
 
+/// A cast look a pick put before the prompt (`cast::compose`): the character's
+/// name and its paragraph, so the paragraph can be moved into its box.
+#[derive(Debug, Clone)]
+pub struct Look {
+    pub name: String,
+    pub paragraph: String,
+}
+
+/// The caption with the looks taken out of it and put where they belong.
+struct Placed {
+    /// What the whole scene says: the caption less the looks a box took.
+    scene: String,
+    /// The caption with no looks at all: the prompt as typed (Ideogram's
+    /// background — with a look in it, the character spread over the frame).
+    bare: String,
+    /// Per item, the look it carries.
+    extra: Vec<Option<String>>,
+}
+
+/// A look goes into the first non-text box whose caption names its character;
+/// one look left over goes into the one Character box left over, if there is
+/// exactly one. Anything else stays in the scene. Only a look whose paragraph
+/// is in `caption` counts: a pass with its own prompt has none.
+fn place_looks(caption: &str, items: &[(Label, &str)], looks: &[Look]) -> Placed {
+    let present: Vec<&Look> = looks.iter().filter(|l| !l.paragraph.is_empty() && caption.contains(&l.paragraph)).collect();
+    let mut extra: Vec<Option<String>> = vec![None; items.len()];
+    let mut left = Vec::new();
+    for l in &present {
+        let name = l.name.trim().to_lowercase();
+        let hit = (!name.is_empty())
+            .then(|| {
+                items.iter().enumerate().position(|(i, (label, c))| {
+                    *label != Label::Text && extra[i].is_none() && c.to_lowercase().contains(&name)
+                })
+            })
+            .flatten();
+        match hit {
+            Some(i) => extra[i] = Some(l.paragraph.clone()),
+            None => left.push(*l),
+        }
+    }
+    if let [l] = left[..] {
+        let free: Vec<usize> = (0..items.len()).filter(|&i| items[i].0 == Label::Character && extra[i].is_none()).collect();
+        if let [i] = free[..] {
+            extra[i] = Some(l.paragraph.clone());
+        }
+    }
+    let without = |gone: &dyn Fn(&str) -> bool| -> String {
+        let mut s = caption.to_string();
+        for l in &present {
+            if gone(&l.paragraph) {
+                s = s.replacen(&l.paragraph, "", 1);
+            }
+        }
+        s.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+    };
+    let placed = |p: &str| extra.iter().any(|e| e.as_deref() == Some(p));
+    Placed { scene: without(&placed), bare: without(&|_| true), extra }
+}
+
+/// An item's caption and its words, rolled.
+type Rolled = (String, Option<String>);
+
+/// Each item's caption (with the look it carries) and words, rolled, and the
+/// scene captions left once the looks are placed.
+fn placed(
+    caption: &str,
+    layout: &Layout,
+    roll: &dyn Fn(&str) -> Result<String>,
+    looks: &[Look],
+) -> Result<(Placed, Vec<Rolled>)> {
+    let rolled: Vec<(String, Option<String>)> = layout
+        .items
+        .iter()
+        .map(|it| Ok((roll(&it.caption)?, it.text.as_deref().map(roll).transpose()?)))
+        .collect::<Result<_>>()?;
+    let labelled: Vec<(Label, &str)> = layout.items.iter().zip(&rolled).map(|(it, (c, _))| (it.label, c.as_str())).collect();
+    let placed = place_looks(caption, &labelled, looks);
+    let rolled = rolled.iter().zip(&placed.extra).map(|((c, t), e)| (with_look(c, e.as_ref()), t.clone())).collect();
+    Ok((placed, rolled))
+}
+
+/// A box's caption with the look it carries after it.
+fn with_look(caption: &str, look: Option<&String>) -> String {
+    match look {
+        None => caption.to_string(),
+        Some(l) => {
+            let c = caption.trim_end();
+            let stop = if c.ends_with(['.', '!', '?']) { "" } else { "." };
+            format!("{c}{stop} {l}")
+        }
+    }
+}
+
 /// The prompt MOSS-Image reads for `caption` and `layout` on a `w`×`h` canvas.
 /// `roll` rolls the `{variables}` in each item's caption and words, off the
 /// image's seed like the prompt's — so every pass draws the same words.
@@ -141,14 +237,11 @@ pub fn compose(
     w: u32,
     h: u32,
     roll: &dyn Fn(&str) -> Result<String>,
+    looks: &[Look],
 ) -> Result<String> {
-    let rolled: Vec<(String, Option<String>)> = layout
-        .items
-        .iter()
-        .map(|it| Ok((roll(&it.caption)?, it.text.as_deref().map(roll).transpose()?)))
-        .collect::<Result<_>>()?;
+    let (placed, rolled) = placed(caption, layout, roll, looks)?;
     let prompt = Prompt {
-        summary: Summary { caption },
+        summary: Summary { caption: &placed.scene },
         items: layout
             .items
             .iter()
@@ -167,6 +260,78 @@ pub fn compose(
     Ok(serde_json::to_string(&prompt)?)
 }
 
+
+/// An element as Ideogram 4.6 reads it: its caption verifier's key order,
+/// `type`, `bbox`, `text` (text elements only), `desc`.
+#[derive(Serialize)]
+struct Element<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    bbox: [i64; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
+    desc: &'a str,
+}
+
+#[derive(Serialize)]
+struct Deconstruction<'a> {
+    background: &'a str,
+    elements: Vec<Element<'a>>,
+}
+
+#[derive(Serialize)]
+struct IdeogramPrompt<'a> {
+    high_level_description: &'a str,
+    compositional_deconstruction: Deconstruction<'a>,
+}
+
+/// `rect` as Ideogram's `bbox`: `[ymin, xmin, ymax, xmax]`, integers on 0..1000
+/// of the frame from its top-left — size-free, unlike MOSS's pixels. Enclosed
+/// outwards like [`bbox`], and a sliver keeps one unit.
+fn bbox_1000(rect: [f64; 4]) -> [i64; 4] {
+    let at = |v: f64, far: bool| {
+        let u = (v * 1000.0 * 1e9).round() / 1e9;
+        (if far { u.ceil() } else { u.floor() }).clamp(0.0, 1000.0) as i64
+    };
+    let [x0, y0, x1, y1] = rect;
+    let mut b = [at(y0, false), at(x0, false), at(y1, true), at(x1, true)];
+    b[2] = b[2].max((b[0] + 1).min(1000));
+    b[3] = b[3].max((b[1] + 1).min(1000));
+    b
+}
+
+/// The JSON caption Ideogram 4.6 reads (its `docs/prompting.md` and
+/// `caption_verifier.py`): compact, keys in its order, `ensure_ascii=False`.
+/// The layout has no background of its own, so the scene caption is both the
+/// high-level description and the background — the verifier requires one.
+/// Characters are `obj` elements: the schema has only `obj` and `text`.
+pub fn compose_ideogram(
+    caption: &str,
+    layout: &Layout,
+    roll: &dyn Fn(&str) -> Result<String>,
+    looks: &[Look],
+) -> Result<String> {
+    let (placed, rolled) = placed(caption, layout, roll, looks)?;
+    let prompt = IdeogramPrompt {
+        high_level_description: &placed.scene,
+        compositional_deconstruction: Deconstruction {
+            background: &placed.bare,
+            elements: layout
+                .items
+                .iter()
+                .zip(&rolled)
+                .map(|(it, (desc, text))| Element {
+                    kind: if it.label == Label::Text { "text" } else { "obj" },
+                    bbox: bbox_1000(it.rect),
+                    text: if it.label == Label::Text { text.as_deref() } else { None },
+                    desc,
+                })
+                .collect(),
+        },
+    };
+    Ok(serde_json::to_string(&prompt)?)
+}
+
 /// What a whole-picture pass at `w`×`h` conditions on: the layout composed
 /// around `prompt` when the profile carries boxes, else `prompt` itself.
 pub fn conditioned(
@@ -175,10 +340,15 @@ pub fn conditioned(
     (w, h): (u32, u32),
     vars: &crate::variables::Variables,
     seed: i64,
+    looks: &[Look],
 ) -> Result<String> {
     match &p.layout {
         Some(l) if !l.items.is_empty() => {
-            compose(prompt, l, w, h, &|s| crate::variables::expand(s, vars, seed))
+            let roll = |s: &str| crate::variables::expand(s, vars, seed);
+            match p.family {
+                crate::config::ImageFamily::Ideogram46 => compose_ideogram(prompt, l, &roll, looks),
+                _ => compose(prompt, l, w, h, &roll, looks),
+            }
         }
         _ => Ok(prompt.to_string()),
     }
@@ -209,7 +379,7 @@ mod tests {
             ],
         };
         l.validate().unwrap();
-        let s = compose("A warm studio campaign.", &l, 1536, 1024, &plain).unwrap();
+        let s = compose("A warm studio campaign.", &l, 1536, 1024, &plain, &[]).unwrap();
         assert_eq!(
             s,
             r#"{"summary":{"caption":"A warm studio campaign."},"items":[{"label":"object","caption":"An ivory ceramic cup.","bbox":[-288,-592,352,32]},{"label":"text","caption":"Large dark-green Chinese title.","text":"把日常，过成诗。","bbox":[-240,160,-64,640]}],"bbox_coord_space":"abs_centralized","bbox_format":"yxyx"}"#
@@ -258,11 +428,62 @@ mod tests {
         assert_eq!(serde_json::from_str::<Layout>(&serde_json::to_string(&l).unwrap()).unwrap(), l);
     }
 
+    /// Ideogram 4.6's caption: its verifier's key order, `[ymin, xmin, ymax,
+    /// xmax]` on 0..1000 (the same at any size), a character as an `obj`.
+    #[test]
+    fn ideogram_reads_its_own_schema() {
+        let l = Layout {
+            items: vec![
+                item(Label::Character, "a knight", None, [0.1, 0.25, 0.5, 1.0]),
+                item(Label::Text, "gold title", Some("ÉTÉ"), [0.05, 0.0, 0.95, 0.1234]),
+            ],
+        };
+        let s = compose_ideogram("A summer poster.", &l, &plain, &[]).unwrap();
+        assert_eq!(
+            s,
+            r#"{"high_level_description":"A summer poster.","compositional_deconstruction":{"background":"A summer poster.","elements":[{"type":"obj","bbox":[250,100,1000,500],"desc":"a knight"},{"type":"text","bbox":[0,50,124,950],"text":"ÉTÉ","desc":"gold title"}]}}"#
+        );
+        assert_eq!(bbox_1000([0.5, 0.5, 0.5001, 0.5001]), [500, 500, 501, 501]);
+        assert_eq!(bbox_1000([0.9999, 0.9999, 1.0, 1.0]), [999, 999, 1000, 1000]);
+    }
+
+    /// A cast look leaves the scene for the box that names its character, and
+    /// never reaches Ideogram's background; a look no box names stays in the
+    /// description, unless one Character box is free to take it.
+    #[test]
+    fn a_cast_look_goes_into_its_characters_box() {
+        let look = |n: &str, p: &str| Look { name: n.into(), paragraph: p.into() };
+        let looks = [look("Mara", "Mara: red hair, green coat."), look("Bo", "Bo: a tall man in grey.")];
+        let caption = "Mara: red hair, green coat.\n\nBo: a tall man in grey.\n\nTwo friends at a market.";
+        let l = Layout {
+            items: vec![
+                item(Label::Character, "mara waving", None, [0.0, 0.0, 0.5, 1.0]),
+                item(Label::Text, "sign about Bo", Some("BO'S"), [0.5, 0.0, 1.0, 0.2]),
+            ],
+        };
+        let s = compose_ideogram(caption, &l, &plain, &looks).unwrap();
+        assert!(s.contains(r#""high_level_description":"Bo: a tall man in grey.\n\nTwo friends at a market.""#), "{s}");
+        assert!(s.contains(r#""background":"Two friends at a market.""#), "{s}");
+        assert!(s.contains(r#""desc":"mara waving. Mara: red hair, green coat.""#), "{s}");
+        // A text box never takes a look.
+        assert!(s.contains(r#""desc":"sign about Bo""#), "{s}");
+
+        // One look, one Character box that doesn't name it: paired.
+        let l = Layout { items: vec![item(Label::Character, "a woman waving", None, [0.0, 0.0, 0.5, 1.0])] };
+        let s = compose("Mara: red hair, green coat.\n\nAt a market.", &l, 64, 64, &plain, &looks[..1]).unwrap();
+        assert!(s.contains(r#""summary":{"caption":"At a market."}"#), "{s}");
+        assert!(s.contains(r#""caption":"a woman waving. Mara: red hair, green coat.""#), "{s}");
+
+        // A pass with its own prompt holds no look: nothing moves.
+        let s = compose("Sharper.", &l, 64, 64, &plain, &looks).unwrap();
+        assert!(s.contains(r#""caption":"a woman waving""#), "{s}");
+    }
+
     #[test]
     fn variables_roll_inside_the_boxes() {
         let l = Layout { items: vec![item(Label::Text, "{c} title", Some("{w}"), [0.0, 0.0, 1.0, 1.0])] };
         let roll = |s: &str| Ok(s.replace("{c}", "red").replace("{w}", "HI"));
-        let s = compose("x", &l, 64, 64, &roll).unwrap();
+        let s = compose("x", &l, 64, 64, &roll, &[]).unwrap();
         assert!(s.contains(r#""caption":"red title","text":"HI""#), "{s}");
     }
 }

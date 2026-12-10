@@ -75,6 +75,13 @@ Things that break silently:
   sd.cpp picks an output head by snapping each step to that grid, so 6/strength steps
   ran one segment's head many times (crosshatched, overcooked). They send `--steps 6`
   with `strength_as_noise_level,force_first_sigma`, entering the grid at the strength.
+- **Ideogram 4.6 is tested first** (sd.cpp's pair `reference_latent_indicator` +
+  `ref_latent_proj`, as `get_sd_version` does): it keeps Ideogram 4's
+  `embed_image_indicator`, which alone names an Ideogram 4 as `Unsupported` (it needs
+  a second, unconditional model). Encoder `Qwen3Vl { dim: 4096 }` (Qwen-Image 2.1's),
+  `FLUX2_VAE`. Takes references, so Edit works. Like MOSS it skips the `(word:1.2)`
+  parser — weights reach the model as text. Ideogram's repos are gated: the catalog
+  uses leejet's GGUFs, Qwen's encoder and Comfy-Org/Ideogram-4's VAE.
 - **`classify` order**: image models before either VAE branch (a bundled SDXL's VAE
   looks like Wan's); LDM-VAE before Wan VAE; unsupported markers before supported
   families (Hunyuan Video has `double_blocks`, SVD is a UNet); FLUX.3 before every

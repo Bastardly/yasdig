@@ -5,6 +5,24 @@ What changed in each release of yasdig. Each release's executables are on the
 
 ## Unreleased
 
+### Added
+
+- **Ideogram 4.6** (a new image family): a 9B model that edits from reference
+  pictures, follows long compositions and letters well, in 12 steps. It takes
+  References and the viewer's **Edit**, and shares Qwen-Image 2.1's text encoder and
+  the Flux.2 VAE. The Models tab has two cards: Q8_0 for a 24 GB card and Q4_K_M for
+  a 16 GB one. Ideogram 4 is recognised and named, but not run.
+- **Layout boxes for Ideogram 4.6**: the Layout stage MOSS-Image has now works with
+  Ideogram 4.6 too, written in Ideogram's own JSON schema. A cast character's description
+  goes into the box that names it (or the one character box), rather than over the
+  whole scene.
+
+### Fixed
+
+- **Ideogram 4.6 no longer stretches pictures tall over repeated Edits** (or with cast
+  pictures): its references now go in at their own size, as Ideogram's pipeline does,
+  not shrunk to the Reference image size.
+
 ### Changed
 
 - **stable-diffusion.cpp updated** (to `50caf6d`, past its move to DGL workflows),

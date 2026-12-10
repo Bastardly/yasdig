@@ -1,6 +1,6 @@
 import { $, esc, followPointer } from './dom.js';
 
-// ---- Layout boxes (MOSS-Image) ----------------------------------------------
+// ---- Layout boxes (MOSS-Image, Ideogram 4.6) ----------------------------------------------
 //
 // MOSS-Image reads a JSON layout as its prompt: the scene caption (the Prompt
 // box) and boxes, each saying what is in it and where — and, for text, the

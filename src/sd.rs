@@ -41,8 +41,15 @@ fn push_refs(cmd: &mut Command, p: &Profile, refs: &[PathBuf], ref_side: Option<
     // cap is `vae_input_max_pixels`, which the DGL rewrite dropped and our
     // patch 0003 puts back (`generation_image.cpp`'s `reference_pixels`). A
     // hand-written `--ref-image-args` in `extra_args` wins.
+    //
+    // Never on Ideogram 4.6: its own pipeline encodes a reference at its native
+    // size (only ever shrunk, past 4096², each side floored to 32), and an edit
+    // is meant to come back at the reference's size. Capped to 512², a 1664×992
+    // picture went in as 640×384 — a little narrower than it is, after each
+    // side snapped to 32 — and every chained Edit drew it a little taller.
     let placed = p.extra_args.iter().any(|a| a == "--ref-image-args");
-    if let Some(side) = ref_side.filter(|s| *s > 0 && !refs.is_empty() && !placed) {
+    let native = p.family == crate::config::ImageFamily::Ideogram46;
+    if let Some(side) = ref_side.filter(|s| *s > 0 && !refs.is_empty() && !placed && !native) {
         cmd.args(["--ref-image-args", &format!("vae_input_max_pixels={}", side * side)]);
     }
 }
@@ -3245,6 +3252,11 @@ binary = "/opt/sd-cli"
         assert_eq!(flag(&a, "--ref-image-args"), Some("vae_input_max_pixels=589824"));
         let none = argv(&r.txt2img_cmd(&p, "x", None, 1, Path::new("o.png"), &[], Some(768)));
         assert!(!none.iter().any(|x| x == "-r" || x == "--ref-image-args"));
+        // Ideogram 4.6 takes its references at their own size, as it was trained.
+        let ideo = Profile { family: crate::config::ImageFamily::Ideogram46, ..p.clone() };
+        let a = argv(&r.txt2img_cmd(&ideo, "x", None, 1, Path::new("o.png"), &refs, Some(768)));
+        assert_eq!(a.iter().filter(|x| *x == "-r").count(), 2);
+        assert!(!a.iter().any(|x| x == "--ref-image-args"), "{a:?}");
         // Edit passes none (its first reference is the image being changed),
         // 0 is sd.cpp's own default, and a hand-written one wins.
         for side in [None, Some(0)] {

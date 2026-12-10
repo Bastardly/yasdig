@@ -115,7 +115,13 @@ Paste is a document listener per slot, gated to its visible tab.
 
 ## Layout boxes
 
-MOSS-Image's JSON layout prompt (`src/layout.rs`, `web/js/layout.js`). The model card's
+MOSS-Image's and Ideogram 4.6's JSON layout prompts (`src/layout.rs`, `web/js/layout.js`):
+the same boxes, a writer per family picked in `layout::conditioned`. **Ideogram's**
+(`compose_ideogram`, its `docs/prompting.md` + `caption_verifier.py`): compact,
+`high_level_description` then `compositional_deconstruction {background, elements}`, an
+element `type` (`obj`|`text`; a character is `obj`), `bbox` `[ymin,xmin,ymax,xmax]` ints
+on 0..1000 (size-free), `text`, `desc`; the caption is the description, and the required background is the
+prompt *without* any cast look (a look there spread the character over the frame). **MOSS's**: The model card's
 compiler (`skills/moss-image-prompt-enhancer/scripts/compile_prompt.py`) is the spec
 `layout::compose` follows byte for byte (compact JSON, key order, floor near / ceil far,
 `abs_centralized` `yxyx`); its `references/layout.md` cup is the fixture, in both
@@ -125,10 +131,15 @@ test files.
   size** (`layout::conditioned`: txt2img at `tpl.width/height`, the source pass at the
   fitted size, Refine at `raw_w/raw_h`, Hi-res at the init's size). The JSON is never
   stored as the prompt; `Pending.prompt` stays the caption.
-- **Redraw and Extend get the caption alone** (crops). Edit doesn't reach MOSS.
-- **`Profile.layout`, request-only like `references`**: refused off MOSS by
-  `Profile::validate` (`takes_layout`), lifted across `swap_model` to another MOSS
-  only. In `EmbeddedProfile`; an invalid one read from a PNG is dropped with a note.
+- **Redraw and Extend get the caption alone** (crops). **Edit never composes a layout**:
+  MOSS can't edit, and Ideogram's edits take an instruction, not a JSON caption.
+- **`Profile.layout`, request-only like `references`**: refused by `Profile::validate` on a family that doesn't `takes_layout`, lifted across
+  `swap_model` to any family that does (the fractions are model-free). In `EmbeddedProfile`; an invalid one read from a PNG is dropped with a note.
+- **Cast looks move into their boxes** (`layout::Look`, `place_looks`, both families):
+  a words pick's paragraph leaves the scene caption for the first non-text box whose
+  caption names the character, or the one free Character box when one look is left.
+  Matched by the paragraph being in the caption (`Engine::cast_looks` re-reads the
+  store per pass), so a pass with its own prompt moves nothing.
 - **Variables roll inside boxes at compose time**, off the image's seed, so every pass
   rolls the same words; the profile keeps them typed.
 - **MOSS skips sd.cpp's `(word:1.2)` parser** (`prompt_attn_range {0,0}`), which is

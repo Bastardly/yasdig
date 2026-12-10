@@ -1367,12 +1367,21 @@ pub enum ImageFamily {
     /// Video tab; its VAE is its own, a 2-D one (`VaeKind::MinimaxH3Image`).
     #[serde(rename = "minimax_h3_image")]
     MinimaxH3Image,
+    /// Ideogram 4.6 dev, 9B: a single-stream DiT of its own (34 layers), Qwen3-VL-8B
+    /// (Qwen-Image 2.1's encoder) and the Flux.2 VAE. Edits from reference
+    /// images (`ref_latent_proj`), which is how sd.cpp tells it from Ideogram 4
+    /// (`get_sd_version`); that one needs a second, unconditional model and isn't
+    /// run here. Distilled to 12 steps at CFG 1 on its `logit_normal` schedule.
+    /// Like MOSS it skips sd.cpp's `(word:1.2)` parser (`prompt_attn_range {0,0}`),
+    /// so a weight is read as literal text.
+    #[serde(rename = "ideogram_46")]
+    Ideogram46,
 }
 
 impl ImageFamily {
     /// Every variant. Tests hold across it, and [`Config::scan_images`] asks it
     /// which roles some family has a slot for.
-    pub const ALL: [ImageFamily; 17] = [
+    pub const ALL: [ImageFamily; 18] = [
         ImageFamily::Sd1,
         ImageFamily::Sd2,
         ImageFamily::Sdxl,
@@ -1390,6 +1399,7 @@ impl ImageFamily {
         ImageFamily::Iris,
         ImageFamily::FluxFill,
         ImageFamily::MinimaxH3Image,
+        ImageFamily::Ideogram46,
     ];
 
     /// Can the Image tab run this family yet?
@@ -1403,9 +1413,10 @@ impl ImageFamily {
     /// today has both; the match stays exhaustive so a new variant has to
     /// decide.
     /// Whether it reads a JSON layout as its prompt (`crate::layout`).
-    /// MOSS-Image alone: its encoder was trained on that schema.
+    /// MOSS-Image and Ideogram 4.6, each in its own schema (`layout::compose`,
+    /// `layout::compose_ideogram`): their encoders were trained on one.
     pub fn takes_layout(self) -> bool {
-        matches!(self, ImageFamily::MossImage)
+        matches!(self, ImageFamily::MossImage | ImageFamily::Ideogram46)
     }
 
     /// The step count of a schedule this family was distilled to step on
@@ -1434,6 +1445,7 @@ impl ImageFamily {
                 | ImageFamily::Flux3Klein
                 | ImageFamily::Flux3KleinBase
                 | ImageFamily::MinimaxH3Image
+                | ImageFamily::Ideogram46
         )
     }
 
@@ -1455,7 +1467,8 @@ impl ImageFamily {
             | ImageFamily::MossImage
             | ImageFamily::Iris
             | ImageFamily::FluxFill
-            | ImageFamily::MinimaxH3Image => true,
+            | ImageFamily::MinimaxH3Image
+            | ImageFamily::Ideogram46 => true,
         }
     }
 
@@ -1554,6 +1567,9 @@ impl ImageFamily {
             // Streamed from the SSD, as H3 video is: the 18 GB encoder alone is
             // past the GTT that System RAM pins weights in (15.2 GiB on a 30 GB box).
             ImageFamily::MinimaxH3Image => PartialSettings { memory: Some("disk".into()), ..dit(6, 1.0) },
+            // sd.cpp's `docs/models/ideogram4.md`: 12 euler steps at CFG 1, which is
+            // the family's own default; Auto leaves it its `logit_normal` schedule.
+            ImageFamily::Ideogram46 => dit(12, 1.0),
         }
     }
 
@@ -1755,6 +1771,7 @@ impl ImageFamily {
             // Pixel space: no VAE slot, so sd-cli is never handed `--vae`.
             ImageFamily::Iris => &[QWEN3_VL_4B],
             ImageFamily::MinimaxH3Image => &[H3_IMAGE_VAE, H3_LLM],
+            ImageFamily::Ideogram46 => &[FLUX2_VAE, QWEN3_VL_8B],
         }
     }
 
@@ -1778,6 +1795,7 @@ impl ImageFamily {
             ImageFamily::Iris => "Iris",
             ImageFamily::FluxFill => "FLUX.1 Fill",
             ImageFamily::MinimaxH3Image => "MiniMax H3 Image",
+            ImageFamily::Ideogram46 => "Ideogram 4.6",
         }
     }
 
@@ -1801,6 +1819,7 @@ impl ImageFamily {
             ImageFamily::Iris => "iris",
             ImageFamily::FluxFill => "flux_fill",
             ImageFamily::MinimaxH3Image => "minimax_h3_image",
+            ImageFamily::Ideogram46 => "ideogram_46",
         }
     }
 }
@@ -5096,7 +5115,7 @@ lora_dir = "adapters"
     }
 
     #[test]
-    fn a_layout_is_moss_only_and_well_formed() {
+    fn a_layout_is_moss_and_ideogram_only_and_well_formed() {
         use crate::layout::{Item, Label, Layout};
         let boxes = |caption: &str| Layout {
             items: vec![Item { label: Label::Object, caption: caption.into(), text: None, rect: [0.0, 0.0, 0.5, 0.5] }],
@@ -5107,11 +5126,11 @@ lora_dir = "adapters"
         assert!(p(ImageFamily::MossImage, boxes("")).validate().is_err());
         // No boxes is no layout, on any family.
         assert!(p(ImageFamily::Sdxl, Layout::default()).validate().is_ok());
-        assert!(ImageFamily::ALL.iter().filter(|f| f.takes_layout()).eq([&ImageFamily::MossImage]));
+        assert!(ImageFamily::ALL.iter().filter(|f| f.takes_layout()).eq([&ImageFamily::MossImage, &ImageFamily::Ideogram46]));
     }
 
     #[test]
-    fn references_are_klein_and_h3_image_only_four_at_most_and_stems() {
+    fn references_are_klein_h3_image_and_ideogram_only_four_at_most_and_stems() {
         for f in ImageFamily::ALL {
             assert_eq!(
                 f.takes_references(),
@@ -5122,6 +5141,7 @@ lora_dir = "adapters"
                         | ImageFamily::Flux3Klein
                         | ImageFamily::Flux3KleinBase
                         | ImageFamily::MinimaxH3Image
+                        | ImageFamily::Ideogram46
                 ),
                 "{f:?}"
             );
