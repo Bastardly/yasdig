@@ -3,7 +3,7 @@
 What changed in each release of yasdig. Each release's executables are on the
 [Releases page](https://github.com/Bastardly/yasdig/releases).
 
-## Unreleased
+## 0.16.0 — 2026-12-10
 
 ### Added
 
@@ -16,12 +16,6 @@ What changed in each release of yasdig. Each release's executables are on the
   Ideogram 4.6 too, written in Ideogram's own JSON schema. A cast character's description
   goes into the box that names it (or the one character box), rather than over the
   whole scene.
-
-### Fixed
-
-- **Ideogram 4.6 no longer stretches pictures tall over repeated Edits** (or with cast
-  pictures): its references now go in at their own size, as Ideogram's pipeline does,
-  not shrunk to the Reference image size.
 
 ### Changed
 
