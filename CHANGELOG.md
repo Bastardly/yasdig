@@ -25,6 +25,10 @@ What changed in each release of yasdig. Each release's executables are on the
 
 ### Changed
 
+- **Picking another model keeps the image size** you set, rather than resetting it
+  to the model's own.
+- **The Models tab shows progress** for Convert, Merge and Bake (and any other job)
+  in a status card, as the Image and Video tabs do.
 - **stable-diffusion.cpp updated** (to `50caf6d`, past its move to DGL workflows),
   the groundwork for Ideogram 4.6. Enlarging an LTX clip and the reference image size
   cap keep working through yasdig's own patches.

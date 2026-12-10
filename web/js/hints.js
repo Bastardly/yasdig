@@ -47,8 +47,8 @@ const HELP = [
         + WEIGHTING },
   { ids: ['template', 'vmodel'],
     text: 'Which model does the work. Every model has its own house style '
-        + 'and its own sensible steps, CFG and size — picking one refills the '
-        + 'boxes below with the values it was measured at, and on the Image tab '
+        + 'and its own sensible steps and CFG — picking one refills the boxes '
+        + 'below with the values it was measured at (the image size stays yours), and on the Image tab '
         + 'shows the separate files it runs with (a VAE, a text encoder).' },
   { ids: ['part-vae', 'pmpart-vae'],
     text: 'Turns the finished latent into pixels. A checkpoint that carries its '

@@ -61,6 +61,8 @@ Break silently:
   label). Per model is static markup (`#panel-set-per-model`, its Save/Clear in the
   footer), placed by the `PER_MODEL` marker. Only rows with a `key` are settings
   (`rows()` in both modules).
+- **Picking a model keeps the base size** (`syncAdvanced` writes `#w`/`#h` only when
+  empty): asked for, so a workflow can be tried on another model. Every other box refills.
 - **Picking a hi-res/refine model refills that fold** (`fillPass` from `passModel`),
   since `swap_model` is wholesale. Blank pass-CFG placeholder follows the picked model.
 - **Save as defaults skips a fold holding another model's numbers** (`foreign` in

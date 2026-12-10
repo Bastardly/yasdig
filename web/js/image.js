@@ -402,8 +402,13 @@ function syncAdvanced() {
   $('scheduler').value = m.scheduler;
   $('cachemode').value = m.cache_mode;
   $('memory').value = m.memory ?? 'auto';
-  $('w').value = m.base_width;
-  $('h').value = m.base_height;
+  // The size is the person's, not the model's: switching models to try a
+  // workflow on another one keeps it (asked for, 2026-12-10). The model's own
+  // size only fills boxes that are empty — the page's first load.
+  if (!$('w').value || !$('h').value) {
+    $('w').value = m.base_width;
+    $('h').value = m.base_height;
+  }
   $('upscale').value = m.upscale_factor;
   setUpscaler(m.upscaler);
   fillPass('hires');

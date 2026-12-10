@@ -985,7 +985,6 @@
     </div>
     <div class="fpfoot">
       <div id="cerr" class="err"></div>
-      <p class="sub" id="cprog"></p>
       <div id="cresult"></div>
       <!-- One child process, so Stop kills it; Engine::convert removes the
            half-written GGUF. -->
@@ -1048,8 +1047,14 @@
     </div>
   </section>
   <!-- A panel per family, and one each for upscalers and agent models,
-       built by `getmodels.js` from the first `/catalog` and placed after
-       this comment. -->
+       built by `getmodels.js` from the first `/catalog` and placed before
+       the status card, which stays last so it stacks over them. -->
+  <!-- What the worker is doing — a Convert, a Merge or a Bake, or a job from
+       another tab — wherever the panels are: their own feet keep only their
+       errors and results. -->
+  <div class="statuscard" id="gmstatus">
+    <p class="sub" id="gmprog"></p>
+  </div>
   </div>
 
   <!-- ==================== Settings ====================

@@ -188,7 +188,7 @@ function build() {
         + `<span>${esc(g.label)}</span>`
         + `${isRecommended(g) ? '<span class="gmbadge">Recommended</span>' : ''}</button>`).join(''))).join('');
   rememberFolds($('gmrail'));
-  $('tab-models').insertAdjacentHTML('beforeend',
+  $('gmstatus').insertAdjacentHTML('beforebegin',
     inv.map((g) => panelHtml(`installed-${g.id}`, g.title)).join('')
     + gs.flatMap((c) => c.panels).map((g) => panelHtml(g.id, g.label)).join(''));
   // Open the first time: the family picked for this GPU, else the first.

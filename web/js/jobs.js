@@ -304,7 +304,7 @@ export async function pollJobs() {
     const text = progressText();
     // All three tabs' readouts: they report the same worker, and only one of
     // them is ever visible.
-    for (const id of ['prog', 'vprog', 'cprog', 'rdprog', 'ceprog']) $(id).textContent = text;
+    for (const id of ['prog', 'vprog', 'gmprog', 'rdprog', 'ceprog']) $(id).textContent = text;
     drawPreview();
     drawVideoPreview();
     drawButton();
