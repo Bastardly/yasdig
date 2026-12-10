@@ -33,10 +33,11 @@ errors in release. `YASDIG_SD_CLI=<path>` overrides. The repo's `models.toml` na
 
 **sd.cpp is patched**: `build.rs` applies `patches/stable-diffusion.cpp/*.patch`
 (`apply_patches`: applied, or skipped when its reverse applies, else a hard error —
-a bump of `SD_CPP_REF` must rebase them). Today two: `0001` LTXAV takes `--control-video`
-with `--hires` as the first pass (`latents.from_control_video`); `0002` bakes LoRAs a
-~2 GiB window at a time (`convert.md`). Regenerate a patch
-with `git -C stable-diffusion.cpp diff -- <files>`.
+a bump of `SD_CPP_REF` must rebase them). Today three: `0001` LTXAV takes `--control-video`
+with `--hires` as the first pass (`flags.control_first_pass` in `video_ltx.dgl`, the
+last frame held to 8k+1); `0002` bakes LoRAs a ~2 GiB window at a time
+(`convert.md`); `0003` restores `--ref-image-args vae_input_max_pixels` (a reference
+area cap). Regenerate a patch with `git -C stable-diffusion.cpp diff -- <files>`.
 
 `build.rs` traps: it **reruns on `.git/logs/HEAD`, not the source tree** (hand edit to
 sd.cpp needs `touch build.rs`); **configure is stamped on success**

@@ -36,11 +36,11 @@ fn push_refs(cmd: &mut Command, p: &Profile, refs: &[PathBuf], ref_side: Option<
         cmd.args(["-r", &path_str(r)]);
     }
     // sd.cpp resizes every reference itself before encoding it — to the
-    // output's area, up to a megapixel, *up* as well as down — so a
-    // smaller file on our side would be scaled back. Its own cap is the
-    // control (`vae_input_max_pixels`, `docs/edit.md`); naming only that
-    // key keeps the model's automatic preset. A hand-written
-    // `--ref-image-args` in `extra_args` wins.
+    // output's area, up to a megapixel (Ideogram 4.6: up to 4096²), *up* as
+    // well as down — so a smaller file on our side would be scaled back. Its
+    // cap is `vae_input_max_pixels`, which the DGL rewrite dropped and our
+    // patch 0003 puts back (`generation_image.cpp`'s `reference_pixels`). A
+    // hand-written `--ref-image-args` in `extra_args` wins.
     let placed = p.extra_args.iter().any(|a| a == "--ref-image-args");
     if let Some(side) = ref_side.filter(|s| *s > 0 && !refs.is_empty() && !placed) {
         cmd.args(["--ref-image-args", &format!("vae_input_max_pixels={}", side * side)]);
@@ -503,8 +503,9 @@ impl<'a> SdRunner<'a> {
                 // exactly this branch (sd.cpp's own flag help says so).
                 cmd.args(["--moe-boundary", &format!("{b}")]);
             }
-            cmd.args(["--high-noise-cfg-scale", &format!("{}", m.high_noise_cfg())]);
-            cmd.args(["--high-noise-sampling-method", &m.sampler]);
+            // No `--high-noise-cfg-scale` or `--high-noise-sampling-method`:
+            // since the DGL rewrite (fb226da) both experts share the sampler
+            // and guidance, and sd-cli refuses those flags.
         }
         if let Some(s) = m.vace_strength {
             cmd.args(["--vace-strength", &format!("{s}")]);
@@ -1030,6 +1031,8 @@ impl<'a> SdRunner<'a> {
 /// what tells the person the cause.
 pub(crate) fn is_out_of_memory(line: &str) -> bool {
     line.contains("cannot make enough memory available")
+        // The weight residency's, since the DGL rewrite (`residency_capacity.cpp`).
+        || (line.contains("device memory precheck on") && !line.contains("Continuing with the backend allocation"))
         || line.contains("ErrorOutOfDeviceMemory")
         || line.contains("failed to allocate")
         // RADV's, on a submission the driver couldn't back; the device is
@@ -1222,7 +1225,10 @@ fn ram_mode_bytes(args: &[String]) -> Option<u64> {
 /// [W] model manager cannot make enough memory available on Vulkan0: need 6337.42 MB device / 6151.92 MB budget, available 21786.55 MB device / 5759.43 MB budget - model_manager.cpp:1914
 /// ```
 fn parse_shortfall(line: &str) -> Option<(f64, f64, Option<f64>, Option<f64>)> {
-    let rest = line.split_once("cannot make enough memory available")?.1;
+    let rest = line
+        .split_once("cannot make enough memory available")
+        .or_else(|| line.split_once("device memory precheck on"))?
+        .1;
     let (need, avail) = rest.split_once("need ")?.1.split_once(", available ")?;
     // "6337.42 MB device / 6151.92 MB budget" → the number before each label.
     let figures = |half: &str| -> (Option<f64>, Option<f64>) {
@@ -1942,12 +1948,20 @@ impl Stages {
 /// A stage and its milliseconds, off the lines `src/pipeline/image.cpp`
 /// prints — "taking 1.90s" on the image side, "taking 812 ms" on the video
 /// side — in either log format.
+///
+/// Since the DGL rewrite each timed built-in logs `<op> completed in 1.90 s`
+/// (or `812.00 ms`, `dgl/executor.cpp`); a prompt encoded twice (with its
+/// negative) or a refine's second `sample` adds up, as the old lines did.
 fn parse_stage(line: &str) -> Option<(Stage, u64)> {
     let stage = [
         ("encode_first_stage completed, taking ", Stage::Encode),
         ("get_learned_condition completed, taking ", Stage::Text),
         ("sampling completed, taking ", Stage::Draw),
         ("decode_first_stage completed, taking ", Stage::Decode),
+        ("vae_encode completed in ", Stage::Encode),
+        ("encode_prompt completed in ", Stage::Text),
+        ("sample completed in ", Stage::Draw),
+        ("vae_decode completed in ", Stage::Decode),
     ];
     let (rest, stage) = stage
         .iter()
@@ -2012,10 +2026,12 @@ enum LoraLine {
 }
 
 fn parse_lora_line(line: &str) -> Option<LoraLine> {
-    if line.contains("apply lora at runtime") {
+    // `LoRA apply mode: merge|forward` since sd.cpp bdf4642 (DGL's
+    // `dgl/models/lora.cpp`); the older wording stays for older binaries.
+    if line.contains("apply lora at runtime") || line.contains("LoRA apply mode: forward") {
         return Some(LoraLine::Mode(LoraMode::Runtime));
     }
-    if line.contains("apply lora immediately") {
+    if line.contains("apply lora immediately") || line.contains("LoRA apply mode: merge") {
         return Some(LoraLine::Mode(LoraMode::Immediate));
     }
     let (head, kind, rest) = [" LoRA tensors have been applied, lora_file_path = ", " incompatible LoRA tensors have been skipped, lora_file_path = "]
@@ -2240,6 +2256,9 @@ fn parse_progress(line: &str) -> Option<(u32, u32, &str)> {
         Some(i) => rate[..i].trim_end(),
         None => rate,
     };
+    // A ` - ETA 00:12` follows the rate on longer runs since the DGL rewrite
+    // (`progress_suffix`), and `Phase` reads the rate's unit off its end.
+    let rate = rate.split_once(" - ").map_or(rate, |(r, _)| r.trim_end());
     Some((step.parse().ok()?, steps.parse().ok()?, rate))
 }
 
@@ -2490,9 +2509,8 @@ flow_shift = 3.0
             },
         ));
         assert_eq!(flag(&a, "--high-noise-steps"), Some("8"));
-        // Unset follows cfg_scale rather than sd.cpp's own 7.0 default.
-        assert_eq!(flag(&a, "--high-noise-cfg-scale"), Some("3.5"));
-        assert_eq!(flag(&a, "--high-noise-sampling-method"), Some("euler"));
+        // Gone upstream: both experts share the sampler and guidance.
+        assert!(flag(&a, "--high-noise-cfg-scale").is_none());
         // An explicit step count makes `--moe-boundary` dead, so it isn't sent.
         assert!(flag(&a, "--moe-boundary").is_none());
 
@@ -2758,6 +2776,13 @@ binary = "/opt/sd-cli"
             "[I] generating 1 latent images completed, taking 12.30s - image.cpp:911",
             "[I] decode_first_stage completed, taking 2.10s - image.cpp:624",
             "[I] encode_first_stage completed, taking 812 ms - video.cpp:821",
+            // DGL's, since the rewrite: `<op> completed in <n> s|ms`.
+            "[I] encode_prompt completed in 1.10 s",
+            "[I] encode_prompt completed in 400.00 ms",
+            "[I] sample completed in 8.00 s --- executor.cpp:249",
+            "[I] vae_decode completed in 1.50 s",
+            "[I] vae_encode completed in 90.00 ms",
+            "[I] upscale_latent completed in 2.00 s",
         ];
         let mut s = Stages::default();
         for l in lines {
@@ -2765,7 +2790,7 @@ binary = "/opt/sd-cli"
                 s.add(stage, ms);
             }
         }
-        assert_eq!(s, Stages { encode_ms: 2822, text_ms: 1900, draw_ms: 12250, decode_ms: 2100 });
+        assert_eq!(s, Stages { encode_ms: 2912, text_ms: 3400, draw_ms: 20250, decode_ms: 3600 });
         assert_eq!(parse_stage("[I] hires fix completed, taking 3.00s"), None);
     }
 
@@ -2796,6 +2821,9 @@ binary = "/opt/sd-cli"
             ),
             ("[INFO ] diffusion_engine.cpp:1830 - apply lora at runtime", LoraLine::Mode(LoraMode::Runtime)),
             ("[I] apply lora immediately - diffusion_engine.cpp:1807", LoraLine::Mode(LoraMode::Immediate)),
+            // DGL's wording since bdf4642.
+            ("[I] LoRA apply mode: merge", LoraLine::Mode(LoraMode::Immediate)),
+            ("[I] LoRA apply mode: forward", LoraLine::Mode(LoraMode::Runtime)),
         ] {
             assert_eq!(parse_lora_line(line), Some(want), "{line}");
         }
@@ -3089,6 +3117,11 @@ binary = "/opt/sd-cli"
             parse_shortfall("[W] model manager cannot make enough memory available on Vulkan0: need 1254.49 MB device / 6333.66 MB budget, available unknown device / unlimited budget - model_manager.cpp:1914"),
             Some((1254.49, 6333.66, None, None))
         );
+        // The weight residency's, since the DGL rewrite.
+        let precheck = "[W] device memory precheck on Vulkan0: need 6337.42 MB device / 6151.92 MB budget, available 21786.55 MB device / unlimited budget";
+        assert_eq!(parse_shortfall(precheck), Some((6337.42, 6151.92, Some(21786.55), None)));
+        assert!(is_out_of_memory(precheck));
+        assert!(!is_out_of_memory(&format!("{precheck}. Continuing with the backend allocation")));
         // Before any step: loading. And an ordinary crash is not one.
         let (_, oom) = run("echo 'cannot make enough memory available' ; exit 1", &[]);
         assert_eq!(oom.unwrap().phase, "loading");
@@ -3412,6 +3445,9 @@ lora_dir = "loras""#,
     fn parses_a_sampler_bar() {
         let bar = "  |=====>                                           | 3/20 - 1.23s/it\u{1b}[K";
         assert_eq!(parse_progress(bar), Some((3, 20, "1.23s/it")));
+        // The ETA the DGL rewrite added, and its right-aligned rate.
+        let eta = "  |=====>                                           | 3/20 -     1.23s/it - ETA 00:21\u{1b}[K";
+        assert_eq!(parse_progress(eta), Some((3, 20, "1.23s/it")));
     }
 
     #[test]

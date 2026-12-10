@@ -3,6 +3,16 @@
 What changed in each release of yasdig. Each release's executables are on the
 [Releases page](https://github.com/Bastardly/yasdig/releases).
 
+## Unreleased
+
+### Changed
+
+- **stable-diffusion.cpp updated** (to `50caf6d`, past its move to DGL workflows),
+  the groundwork for Ideogram 4.6. Enlarging an LTX clip and the reference image size
+  cap keep working through yasdig's own patches.
+- **Wan 2.2's high-noise expert now uses the same CFG and sampler as the rest of the
+  run**: stable-diffusion.cpp no longer takes separate ones.
+
 ## 0.15.0 — 2026-12-03
 
 ### Added

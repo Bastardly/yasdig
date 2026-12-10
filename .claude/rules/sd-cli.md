@@ -101,17 +101,38 @@ anything else. The page's lists are `#sampler`/`#scheduler` markup
 (`every_sampler_and_scheduler_option_is_one_sd_cpp_takes`). **Re-transcribe when sd.cpp
 is bumped.**
 
-**The clone is at `9e7eed7`** (bumped 2026-11-25; CI builds `SD_CPP_REF` in
-`release.yml` — bump both). **It is the last commit before `6cd0ef1` (DGL,
-2026-11-22)**, which replaced `src/pipeline/` with graph templates
-(`src/api/templates/*.dgl`): our LTX patch has nothing to apply to past it, so the
-next bump re-expresses that patch as DGL (control frames are refused today unless
-VACE or "an explicit DGL workflow", `generation_video.cpp`). sd.cpp references here name
-functions/files; line numbers drift — search by name. Log format is `[I] msg ---
-file:line` (since 203a882; `- file:line` before, still accepted); parsers match contents
-and have fixtures in every format — `parse_lora_line` once missed ` --- ` and lost every
-LoRA note from v0.13.0 to v0.14.0; unmeasured
-memory prints `unknown`/`unlimited` (hence `parse_shortfall` reads by label).
+**The clone is at `50caf6d`** (bumped 2026-12-10 across the DGL rewrite, for
+Ideogram 4.6; CI builds `SD_CPP_REF` in `release.yml` — bump both). Native CLI runs
+are now translated into a DGL program from `src/api/templates/*.dgl` (print it with
+`--log-level debug`); our LTX patch lives in `video_ltx.dgl` + `generation_video.cpp`.
+**Check a template edit with a standalone script and `sd-cli -M dgl --script x.dgl
+--check`** (no models loaded; `fn main` takes no parameters there, so build inputs
+inside). sd.cpp references here name functions/files; line numbers drift — search by
+name. Log format is `[I] msg --- file:line` (since 203a882; `- file:line` before, still
+accepted); parsers match contents and have fixtures in every format —
+`parse_lora_line` once missed ` --- ` and lost every LoRA note from v0.13.0 to v0.14.0;
+unmeasured memory prints `unknown`/`unlimited` (hence `parse_shortfall` reads by label).
+
+What the DGL rewrite changed under us (2026-12-10):
+
+- **Stage times are `<op> completed in 1.90 s|ms`** (`dgl/executor.cpp`, timed ops
+  in `registration.cpp`): `encode_prompt`→text, `sample`→draw, `vae_encode`/
+  `vae_decode`. The old `…completed, taking` lines are still parsed.
+- **The progress bar gained ` - ETA mm:ss`** after the rate; `parse_progress` cuts it.
+- **The shortfall line is `device memory precheck on <dev>: need …`**
+  (`residency_capacity.cpp`); one ending `Continuing with the backend allocation` is
+  not an OOM.
+- **Placement and the encoder's card share are verbose-only now** (`auto-fit plan`
+  lines in `dgl/run_plan.cpp`), so `parse_auto_fit`/`parse_encoder_on_card` find
+  nothing at our log level: the OOM box shows no placement until that's reread.
+- **`--high-noise-cfg-scale`/`--high-noise-sampling-method` are gone** (fb226da: both
+  Wan experts share sampler and guidance); sd-cli refuses them, so they're not sent
+  and `[[video]] high_noise_cfg_scale` does nothing.
+- **`--ref-image-args` was removed upstream; patch 0003 puts back
+  `vae_input_max_pixels`** (`ImageConfig::ref_max_pixels`, applied in
+  `generation_image.cpp`'s `reference_pixels`) — Settings' Reference image size
+  depends on it, and Ideogram 4.6 would otherwise encode references at up to 4096².
+- **`SD_OPENSSL` defaults on** (model auto-download); `build.rs` turns it off.
 
 - **Flash attention and direct convolution are `auto` per module** upstream
   (benchmarked at load); `--diffusion-fa`/`--vae-conv-direct` are deprecated and

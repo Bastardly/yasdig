@@ -843,7 +843,8 @@
             <label for="vhsteps">High-noise steps</label>
             <input id="vhsteps" type="number" min="0" max="100">
           </div>
-          <div>
+          <!-- Hidden since sd.cpp 50caf6d: both experts share the CFG and sd-cli takes no separate one. -->
+          <div hidden>
             <label for="vhcfg">High-noise CFG</label>
             <input id="vhcfg" type="number" step="0.1" min="0">
           </div>

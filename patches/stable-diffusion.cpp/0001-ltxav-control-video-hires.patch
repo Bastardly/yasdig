@@ -1,88 +1,73 @@
-diff --git a/src/pipeline/generation.h b/src/pipeline/generation.h
-index 34aa000..0604412 100644
---- a/src/pipeline/generation.h
-+++ b/src/pipeline/generation.h
-@@ -33,6 +33,7 @@ namespace sd::pipeline {
-         int64_t video_conditioning_frame_count = 0;
-         int64_t video_target_frame_count       = 0;
-         int audio_length                       = 0;
-+        bool from_control_video                = false;
-     };
- 
-     struct ImageGenerationEmbeds {
-diff --git a/src/pipeline/video.cpp b/src/pipeline/video.cpp
-index 2fcff4c..bf8b980 100644
---- a/src/pipeline/video.cpp
-+++ b/src/pipeline/video.cpp
-@@ -731,8 +731,36 @@ namespace sd::pipeline {
- 
-         if (sd_version_is_ltxav(sd->version)) {
-             if (sd_vid_gen_params->control_frames_size > 0) {
--                LOG_ERROR("LTXAV control_frames are not implemented");
--                return std::nullopt;
-+                // A finished video stands in for the first pass, so that only the
-+                // latent spatial upscale and its refine run: enlarging a video made
-+                // elsewhere. Plain video-to-video at --strength is not implemented.
-+                if (!request->hires.enabled) {
-+                    LOG_ERROR("LTXAV control_frames are only supported with --hires: they are the low-resolution video the latent upscale refines");
-+                    return std::nullopt;
-+                }
-+                if (!start_image.empty() || !end_image.empty()) {
-+                    LOG_ERROR("LTXAV control_frames cannot be combined with an init or end image");
-+                    return std::nullopt;
-+                }
-+                int64_t t1           = ggml_time_ms();
-+                int64_t given        = sd_vid_gen_params->control_frames_size;
-+                sd::Tensor<float> in = sd::zeros<float>({request->width, request->height, request->frames, 3, 1});
-+                // Short of the 8k+1 frames: the last one is held.
-+                for (int64_t i = 0; i < request->frames; ++i) {
-+                    auto frame = sd_image_to_tensor(sd_vid_gen_params->control_frames[std::min(i, given - 1)],
-+                                                    request->width,
-+                                                    request->height);
-+                    sd::ops::slice_assign(&in, 2, i, i + 1, frame.unsqueeze(2));
-+                }
-+                latents.init_latent = sd->encode_first_stage(in);
-+                if (latents.init_latent.empty()) {
-+                    LOG_ERROR("failed to encode LTXAV control video");
-+                    return std::nullopt;
-+                }
-+                latents.from_control_video = true;
-+                LOG_INFO("LTXAV control video: %" PRId64 " frames encoded as the first pass, taking %" PRId64 " ms",
-+                         given,
-+                         ggml_time_ms() - t1);
+diff --git a/src/api/generation_video.cpp b/src/api/generation_video.cpp
+index 8e4a963..c7871be 100644
+--- a/src/api/generation_video.cpp
++++ b/src/api/generation_video.cpp
+@@ -110,7 +110,7 @@ namespace sd::api {
+         if (s2v && last)
+             throw dgl::Error(SD_STATUS_UNSUPPORTED, "Wan2.2 S2V does not support an end image");
+         const bool image_condition = !vace && !s2v && request.context.model.wan_image_condition;
+-        request.flags              = {{"first", first}, {"last", last}, {"conditioned", first || last}, {"vace", vace}, {"vace_reference", vace && first}, {"s2v_reference", s2v && first}, {"driving_audio", false}, {"image_condition", image_condition}, {"vision", image_condition && request.context.model.wan_vision_condition}, {"end_vision", request.context.model.wan_end_vision}, {"frozen", frozen}, {"hunyuan", sd_version_is_hunyuan_video(version) && (first || last)}, {"controls", false}, {"dual", false}, {"custom_sigmas", request.image.sample_params.custom_sigmas_count > 0}};
++        request.flags              = {{"first", first}, {"last", last}, {"conditioned", first || last}, {"vace", vace}, {"vace_reference", vace && first}, {"s2v_reference", s2v && first}, {"driving_audio", false}, {"image_condition", image_condition}, {"vision", image_condition && request.context.model.wan_vision_condition}, {"end_vision", request.context.model.wan_end_vision}, {"frozen", frozen}, {"hunyuan", sd_version_is_hunyuan_video(version) && (first || last)}, {"controls", false}, {"control_first_pass", false}, {"dual", false}, {"custom_sigmas", request.image.sample_params.custom_sigmas_count > 0}};
+         request.fields["entry"]    = ltx ? "video_ltx" : h3 ? "video_h3"
+                                                             : "video_wan";
+         if (image_condition || request.flags.at("hunyuan").get<bool>())
+@@ -125,8 +125,19 @@ namespace sd::api {
              }
- 
-             if (!start_image.empty() || !end_image.empty()) {
-@@ -1676,8 +1704,12 @@ namespace sd::pipeline {
-             return false;
+             request.flags["controls"] = frames != nullptr;
+             predictor_option(request, ", vace_context = vace_context, vace_strength = " + literal(request.video->vace_strength));
+-        } else if (bound_tensor(request.options, "control_frames")) {
+-            throw dgl::Error(SD_STATUS_UNSUPPORTED, "control frames require a VACE model or an explicit DGL workflow");
++        } else if (const auto* frames = bound_tensor(request.options, "control_frames")) {
++            // LTX: a finished video stands in for the first pass, so only the latent
++            // upscale and its refine run (enlarging a video made elsewhere).
++            if (!ltx)
++                throw dgl::Error(SD_STATUS_UNSUPPORTED, "control frames require a VACE model or an explicit DGL workflow");
++            const auto& hires = request.image.hires;
++            if (!hires.enabled || text(hires.upscaler) == "none")
++                throw dgl::Error(SD_STATUS_UNSUPPORTED, "LTXAV control frames are only supported with --hires: they are the low-resolution video the latent upscale refines");
++            if (first || last)
++                throw dgl::Error(SD_STATUS_UNSUPPORTED, "LTXAV control frames cannot be combined with an init or end image");
++            bind_tensor(request.program, "control_video", frames);
++            request.values["control_count"] = sd_tensor_dim(frames, 3);
++            request.flags["control_first_pass"] = true;
          }
-         LOG_VERBOSE("sample %dx%dx%d", W, H, T);
--        int64_t sampling_start         = ggml_time_ms();
--        sd::Tensor<float> final_latent = sd->sample(sd->diffusion_model,
-+        int64_t sampling_start = ggml_time_ms();
-+        sd::Tensor<float> final_latent;
-+        if (latents.from_control_video) {
-+            final_latent = x_t;
-+        } else {
-+        final_latent = sd->sample(sd->diffusion_model,
-                                                     true,
-                                                     x_t,
-                                                     std::move(noise),
-@@ -1703,13 +1735,16 @@ namespace sd::pipeline {
-                                                     request.cache_params,
-                                                     plan.high_noise_sample_steps <= 0,
-                                                     latents.video_positions);
-+        }
+         if (s2v) {
+             if (first)
+diff --git a/src/api/templates/video_helpers.dgl b/src/api/templates/video_helpers.dgl
+index 6728be7..2ff2477 100644
+--- a/src/api/templates/video_helpers.dgl
++++ b/src/api/templates/video_helpers.dgl
+@@ -28,6 +28,13 @@ fn h3_reference_noise(latent, seed) {
+     return tensor::lerp(latent, tensor::randn_like(latent, rng = rng), 0.001)
+ }
  
-         int64_t sampling_end = ggml_time_ms();
-         if (final_latent.empty()) {
-             LOG_ERROR("sampling failed after %.2fs", (sampling_end - sampling_start) * 1.0f / 1000);
-             return false;
-         }
--        LOG_INFO("sampling completed, taking %.2fs", (sampling_end - sampling_start) * 1.0f / 1000);
-+        if (!latents.from_control_video) {
-+            LOG_INFO("sampling completed, taking %.2fs", (sampling_end - sampling_start) * 1.0f / 1000);
-+        }
- 
-         if (latent_upscale_enabled) {
-             if (sd->get_cancel_flag() == SD_CANCEL_ALL) {
++# Short of the 8k+1 frames, the last control frame is held.
++fn control_frame_held(index, args) {
++    held = math::min(index, args.count - 1)
++    pixels = image::to_f32(fit_canvas(args.frames[:, :, :, held], args.width, args.height, mode = "nearest"), channels = 3)
++    return tensor::unsqueeze(pixels, axis = 2)
++}
++
+ fn control_frame_pixels(index, args) {
+     pixels = image::to_f32(fit_canvas(args.frames[:, :, :, index], args.width, args.height, mode = "nearest"), channels = 3)
+     return tensor::unsqueeze(pixels, axis = 2)
+diff --git a/src/api/templates/video_ltx.dgl b/src/api/templates/video_ltx.dgl
+index a22ccec..767b775 100644
+--- a/src/api/templates/video_ltx.dgl
++++ b/src/api/templates/video_ltx.dgl
+@@ -84,8 +84,15 @@ fn main({{inputs}}) {
+ {% else %}
+     sampler_rng = make_rng(sampler_rng_type, seed = seed)
+ {% endif %}
++{% if flags.control_first_pass %}
++    control_indices = tensor::to_list(tensor::arange(0, frames))
++    control_parts = map(control_indices, process = control_frame_held, args = {frames = control_video, count = control_count, width = width, height = height})
++    control_latent = vae_to_dit_latents(vae, vae_encode(vae, tensor::concat(control_parts, axis = 2), rng = encode_rng{{vae_run_options}}))
++    latent = pack_av(control_latent, tensor::zeros(audio_shape), audio_scale = audio_scale)
++{% else %}
+     start = add_noise(guided, base, tensor::randn_like(base, rng = rng), sigma = sigmas[0])
+     latent = sample(start, sigmas, predict = guided, method = method, rng = sampler_rng, eta = eta{{sample_options}})
++{% endif %}
+ {% if flags.hires %}
+ {% include "video_hires" %}
+ {% endif %}

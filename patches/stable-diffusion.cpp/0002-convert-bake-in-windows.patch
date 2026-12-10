@@ -1,5 +1,5 @@
 diff --git a/src/convert.cpp b/src/convert.cpp
-index 2e2317e..8562538 100644
+index 6fb9ae3..c9aa119 100644
 --- a/src/convert.cpp
 +++ b/src/convert.cpp
 @@ -196,6 +196,7 @@ static bool stream_tensor_data(ModelLoader& model_loader,
@@ -58,7 +58,7 @@ index 2e2317e..8562538 100644
 +                window_tensors.push_back(found->second);
 +            }
 +        }
-+        if (!manager->prepare_params(window_tensors)) {
++        if (manager->residency().prepare(window_tensors) != sd::AllocStatus::Success) {
 +            fail("failed to load and merge tensors " + std::to_string(window_begin) + ".." + std::to_string(end));
 +            break;
 +        }
@@ -83,14 +83,14 @@ index 2e2317e..8562538 100644
          worker.join();
      }
 +    if (manager != nullptr) {
-+        manager->release_compute_backend_params(window_tensors);
-+        manager->evict_compute_backend_params(window_tensors);
++        manager->residency().release(window_tensors);
++        manager->residency().evict_session_copies(window_tensors);
 +    }
 +    if (failed) {
 +        break;
 +    }
 +    }
-     printf("\n");
+     sd::console_progress_newline();
      if (failed) {
          if (error != nullptr) {
 @@ -338,6 +388,7 @@ static bool write_model_file_streaming(ModelLoader& model_loader,
@@ -151,7 +151,7 @@ index 2e2317e..8562538 100644
          LOG_ERROR("failed to set LoRAs for convert");
          return false;
      }
--    if (!manager.prepare_params(all_tensors)) {
+-    if (manager.residency().prepare(all_tensors) != sd::AllocStatus::Success) {
 -        LOG_ERROR("failed to load model into memory for convert");
 -        return false;
 -    }

@@ -69,7 +69,10 @@ const BUILDS: [Native; 2] = [
         patches: "patches/stable-diffusion.cpp",
         env: "YASDIG_SD_CLI",
         cfg: "bundled_sd",
-        flags: &["-DSD_VULKAN=ON", "-DSD_SERVER_BUILD_FRONTEND=OFF"],
+        // SD_OPENSSL is on upstream since the DGL rewrite (model auto-download);
+        // CI's Ubuntu has libssl-dev, and sd-cli may link only Vulkan and libc.
+        // Downloads are ours, through curl.
+        flags: &["-DSD_VULKAN=ON", "-DSD_SERVER_BUILD_FRONTEND=OFF", "-DSD_OPENSSL=OFF"],
         required: true,
     },
     Native {

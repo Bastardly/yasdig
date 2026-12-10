@@ -1,0 +1,84 @@
+diff --git a/examples/common/common.cpp b/examples/common/common.cpp
+index 08cce48..1be4981 100644
+--- a/examples/common/common.cpp
++++ b/examples/common/common.cpp
+@@ -1174,6 +1174,11 @@ ArgOptions SDGenerationParams::get_options() {
+          "extra VAE tiling args, key=value list. Supported video VAEs accept temporal_tile_frames/temporal_tile_size (default: 4), temporal_tile_overlap (default: 1); Wan2.2 TI2V 5B accepts temporal_decode_frames (default: 1)",
+          (int)',',
+          &extra_tiling_args},
++        {"",
++         "--ref-image-args",
++         "reference image args, key=value list: vae_input_max_pixels caps each reference's area before it is encoded",
++         (int)',',
++         &ref_image_args},
+     };
+ 
+     options.int_options = {
+@@ -2669,6 +2674,14 @@ SDOptPtr SDGenerationParams::to_image_opt() {
+     cache_params.scm_mask               = scm_mask.empty() ? nullptr : scm_mask.c_str();
+ 
+     SDOptBuilder opt(sd_img_gen_opt_create());
++    for (size_t at = 0; at < ref_image_args.size();) {
++        const size_t end  = std::min(ref_image_args.find(',', at), ref_image_args.size());
++        const auto item   = ref_image_args.substr(at, end - at);
++        const size_t eq   = item.find('=');
++        if (eq != std::string::npos && item.substr(0, eq) == "vae_input_max_pixels")
++            opt.set_int("ref_max_pixels", std::stoi(item.substr(eq + 1)));
++        at = end + 1;
++    }
+     opt.set_string("prompt", prompt);
+     opt.set_string("negative_prompt", negative_prompt);
+     opt.set_int("clip_skip", clip_skip);
+diff --git a/examples/common/common.h b/examples/common/common.h
+index 4052e5d..c2d8022 100644
+--- a/examples/common/common.h
++++ b/examples/common/common.h
+@@ -263,6 +263,7 @@ struct SDGenerationParams {
+     std::optional<float> vace_strength;
+     SDTilingParams vae_tiling_params;
+     std::string extra_tiling_args;
++    std::string ref_image_args;
+ 
+     int upscale_repeats = 1;
+     std::optional<int> upscale_tile_size;
+diff --git a/src/api/generation_image.cpp b/src/api/generation_image.cpp
+index 37298b1..2cf4581 100644
+--- a/src/api/generation_image.cpp
++++ b/src/api/generation_image.cpp
+@@ -50,6 +50,12 @@ namespace sd::api {
+                 }
+             }
+         }
++        if (const int cap = request.image.ref_max_pixels; cap > 0 && int64_t(width) * height > cap) {
++            const int align    = version == VERSION_IDEOGRAM4_6 || version == VERSION_P_H3_IMAGE || version == VERSION_MINIMAX_H3_IMAGE ? 32 : factor;
++            const double shrink = std::sqrt(double(cap) / (double(width) * height));
++            width               = std::max(align, int(width * shrink) / align * align);
++            height              = std::max(align, int(height * shrink) / align * align);
++        }
+         const auto pixels        = name + "_pixels";
+         const auto scale         = std::max(double(width) / sd_tensor_dim(tensor, 1), double(height) / sd_tensor_dim(tensor, 2));
+         const auto resize_width  = int(std::ceil(sd_tensor_dim(tensor, 1) * scale));
+diff --git a/src/api/options.cpp b/src/api/options.cpp
+index e732bdc..9a1e33b 100644
+--- a/src/api/options.cpp
++++ b/src/api/options.cpp
+@@ -372,6 +372,7 @@ static void add_generation_specs(std::vector<ParamSpec>& specs) {
+     img.choice("control_type", &sd::ImageConfig::control_type, str_to_sd_control_type, SD_CONTROL_TYPE_COUNT);
+     img.image("mask_image", &sd::ImageConfig::mask_image);
+     img.integer("qwen_image_layers", &sd::ImageConfig::qwen_image_layers, 0, INT32_MAX);
++    img.integer("ref_max_pixels", &sd::ImageConfig::ref_max_pixels, 0, INT32_MAX);
+ 
+     vid.frames("control_frames", &sd::VideoConfig::control_frames, &sd::VideoConfig::control_frames_size);
+     vid.image("end_image", &sd::VideoConfig::end_image);
+diff --git a/src/config.h b/src/config.h
+index eb1c304..34a6c2f 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -165,6 +165,7 @@ namespace sd {
+         sd::CacheConfig cache{};
+         HiresConfig hires{};
+         int qwen_image_layers{};
++        int ref_max_pixels{};
+         bool circular_x{};
+         bool circular_y{};
+         enum sd_control_type_t control_type {};
