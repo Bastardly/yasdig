@@ -516,12 +516,17 @@ input[type=number] { font-family: var(--font-num); font-variant-numeric: tabular
 .wishelf { display: flex; gap: var(--sp-1); }
 .wimodes label, .checks label { display: inline-flex; align-items: center; gap: var(--sp-1); margin: 0; }
 .wimodes input, .checks input { width: auto; padding: 0; accent-color: var(--state); }
-/* Search, filters and sort above a list (listtools.js): one wrapping row, the
-   search box taking what the selects leave. */
+/* Search, filters and sort above a list (listtools.js): one wrapping row. The
+   selects grow like the search box, so in a narrow panel, where each wraps
+   onto its own line, all of them are the panel's width rather than their
+   text's (2026-12-15: a long model name pushed one past the panel's edge).
+   On a wide row the search takes the larger share. */
 .listbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-2) 0; }
-.listbar input[type=search] { flex: 1 1 12rem; min-width: 8rem; width: auto; }
-.listbar select { width: auto; flex: 0 0 auto; }
+.listbar input[type=search], .listbar select { flex: 1 1 12rem; min-width: 0; max-width: 100%; width: auto; }
+.listbar input[type=search] { flex-grow: 2; }
 .listbar .meta { white-space: nowrap; }
+/* An empty count still takes a gap beside the sort, which then comes up short. */
+.listbar .meta:empty { display: none; }
 
 /* ============================ The result column ============================ */
 
