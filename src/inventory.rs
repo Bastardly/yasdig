@@ -78,6 +78,10 @@ pub struct Item {
     /// What the pickers call it: the file stem, or an agent's own name.
     pub label: String,
     pub bytes: u64,
+    /// When the file last changed, in ms since the epoch — for the page's
+    /// "Newest first", which reads as "date added": a download or a copy
+    /// lands with a fresh time. 0 when the OS can't say.
+    pub modified_ms: u64,
     /// [`Role::describe`]'s sentence, or the reason it can't be used.
     pub what: String,
     /// The families it serves, as labels: its own for a model, every family
@@ -93,6 +97,14 @@ pub struct Item {
 
 fn bytes(p: &Path) -> u64 {
     std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+}
+
+fn modified_ms(p: &Path) -> u64 {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn stem(name: &str) -> String {
@@ -168,6 +180,7 @@ fn item(cfg: &Config, path: &Path, group: &'static str, what: String, families: 
         id,
         group,
         bytes: bytes(path),
+        modified_ms: modified_ms(path),
         what,
         families,
         named_by: Vec::new(),

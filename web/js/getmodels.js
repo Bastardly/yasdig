@@ -7,6 +7,7 @@ import { loadModels } from './image.js';
 import { loadVideoModels } from './video.js';
 import { loadAgents } from './assistant.js';
 import { downloadsChanged, onDownloads, soonDownloads } from './downloads.js';
+import { byName, listBar } from './listtools.js';
 
 // The Models tab: the server's catalog (`src/catalog.toml`), one card per
 // set of files — a family may have two, in different precisions — and what
@@ -44,6 +45,9 @@ let wsPanels = null;
 // entering the tab and when a download lands, never on the progress poll — it
 // walks every model folder.
 let installed = null;
+// A search row per Installed panel (`listtools.js`), by group id, made in
+// `build()` with the panels. Each remembers its own sort.
+const bars = new Map();
 
 const gb = (b) => (b / 1e9).toFixed(b < 1e9 ? 2 : 1) + ' GB';
 // A GPU's memory as it is sold: 24 GiB is a "24 GB" card.
@@ -163,11 +167,35 @@ function groups() {
 // sits in place; the rail is never reordered by it.
 const isRecommended = (g) => g.entries.some((e) => e.recommended);
 
-const panelHtml = (id, label) => `
+// `bar`: an Installed panel, whose search row sits above the body the
+// redraws rewrite, so typing in it is never interrupted by one.
+const panelHtml = (id, label, bar = false) => `
   <section class="fpanel" id="panel-gm-${id}" aria-label="${esc(label)}" hidden>
     <header class="fphead"><b>${esc(label)}</b><span class="foldstate" data-gmstate="${id}"></span><button type="button" class="fpclose" aria-label="Close ${esc(label)}">&times;</button></header>
-    <div class="fpbody" data-gmbody="${id}"></div>
+    ${bar ? `<div class="fpbody"><div class="listbar" id="gmbar-${id}"></div><div data-gmbody="${id}"></div></div>`
+    : `<div class="fpbody" data-gmbody="${id}"></div>`}
   </section>`;
+
+// An Installed panel's search row: the name, what it is and the families it
+// serves; a family filter (hidden where every file serves the same one); by
+// name — the server's order — size, or when the file arrived.
+const installedBar = (g) => listBar({
+  host: `gmbar-installed-${g.id}`,
+  key: `installed-${g.id}`,
+  text: (it) => `${it.label} ${it.name} ${it.what} ${it.families.join(' ')}`,
+  filters: [{
+    id: 'family',
+    label: 'families',
+    options: (list) => [...new Set(list.flatMap((it) => it.families))].sort(byName).map((f) => [f, f]),
+    test: (it, f) => it.families.includes(f),
+  }],
+  sorts: [
+    ['name', 'By name', null],
+    ['size', 'Largest first', (a, b) => b.bytes - a.bytes || byName(a.label, b.label)],
+    ['newest', 'Newest first', (a, b) => b.modified_ms - a.modified_ms || byName(a.label, b.label)],
+  ],
+  onChange: drawInstalled,
+});
 
 function build() {
   const gs = groups();
@@ -189,7 +217,7 @@ function build() {
         + `${isRecommended(g) ? '<span class="gmbadge">Recommended</span>' : ''}</button>`).join(''))).join('');
   rememberFolds($('gmrail'));
   $('gmstatus').insertAdjacentHTML('beforebegin',
-    inv.map((g) => panelHtml(`installed-${g.id}`, g.title)).join('')
+    inv.map((g) => panelHtml(`installed-${g.id}`, g.title, true)).join('')
     + gs.flatMap((c) => c.panels).map((g) => panelHtml(g.id, g.label)).join(''));
   // Open the first time: the family picked for this GPU, else the first.
   const image = gs.find((c) => c.id === 'image')?.panels ?? [];
@@ -207,7 +235,13 @@ function build() {
     ],
   });
   wsPanels.init();
+  for (const g of inv) {
+    const bar = installedBar(g);
+    bar.init();
+    bars.set(g.id, bar);
+  }
   if (shown()) wsPanels.layout();
+  findFamilies();
 }
 
 // One file on disk: what it is, what it serves, how big.
@@ -230,9 +264,11 @@ function drawInstalled() {
     const items = installed.items.filter((i) => i.group === g.id);
     const size = items.reduce((s, i) => s + i.bytes, 0);
     const body = document.querySelector(`[data-gmbody="installed-${g.id}"]`);
-    const html = items.length
-      ? `<ul class="gmitems">${items.map(installedRow).join('')}</ul>`
-      : '<p class="sub">None here.</p>';
+    // A group that arrived after the rail was built has no row; it lists whole.
+    const rows = bars.get(g.id)?.apply(items) ?? items;
+    const html = rows.length
+      ? `<ul class="gmitems">${rows.map(installedRow).join('')}</ul>`
+      : items.length ? '<p class="sub">Nothing here matches the search.</p>' : '<p class="sub">None here.</p>';
     if (body.dataset.html !== html) { body.innerHTML = html; body.dataset.html = html; }
     document.querySelector(`[data-gmstate="installed-${g.id}"]`).textContent = items.length ? `${items.length} · ${gb(size)}` : '';
     document.querySelector(`[data-gmcount="${g.id}"]`).textContent = items.length ? String(items.length) : '';
@@ -332,6 +368,40 @@ function draw() {
 
 const shown = () => !$('tab-models').hidden;
 
+// ---- Find a model -------------------------------------------------------------
+//
+// The box above the rail narrows the download families' buttons: a family
+// stays when its name, a card's name or a file's name holds every word typed.
+// *Fits this GPU* keeps a family with a card no larger than the VRAM (the
+// recommendation's own test, `Catalog::recommended`); a card with no size
+// stated stays. Neither is remembered (asked for, 2026-12-15), and neither
+// reorders the rail — Recommended stays a badge in place. Installed and Tools
+// are not narrowed: Installed has a search row in each panel.
+function familyFits(entries) {
+  return !view?.vram || entries.some((e) => !e.card_gb || e.card_gb * 2 ** 30 <= view.vram);
+}
+
+function findFamilies() {
+  if (!view || !wsPanels) return;
+  const words = $('gmfind').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const fits = $('gmfits').checked;
+  $('gmfitswrap').hidden = !view.vram;
+  for (const c of groups()) {
+    let any = false;
+    for (const g of c.panels) {
+      const hay = [g.label, ...g.entries.flatMap((e) => [e.label, e.family_label ?? '', ...e.files.map((f) => fileName(f.dest))])]
+        .join(' ').toLowerCase();
+      const keep = words.every((w) => hay.includes(w)) && (!fits || familyFits(g.entries));
+      const btn = document.querySelector(`[data-panel="gm-${g.id}"]`);
+      if (btn) btn.hidden = !keep;
+      any ||= keep;
+    }
+    // A section left with nothing to show goes too, heading and all.
+    const fold = $(`gmfold-${c.id}`);
+    if (fold) fold.hidden = !any;
+  }
+}
+
 async function refresh() {
   try {
     // The rail is built from both, so the first time waits for both.
@@ -361,6 +431,15 @@ export function openModels(family) {
 export const layoutModelsTab = () => wsPanels?.layout();
 
 export function initModels() {
+  $('gmfind').addEventListener('input', findFamilies);
+  $('gmfind').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('gmfind').value) {
+      e.stopPropagation();
+      $('gmfind').value = '';
+      findFamilies();
+    }
+  });
+  $('gmfits').addEventListener('change', findFamilies);
   document.querySelector('.tab[data-tab="models"]')?.addEventListener('click', () => {
     loadInstalled();
     refresh();

@@ -1378,6 +1378,8 @@ a:hover { color: var(--accent-hi); }
 .gmfold:first-child { padding-top: 0; }
 .gmfold:last-child { border-bottom: 0; }
 .gmrail .railbtn .meta { font-weight: 400; }
+/* The find box above the rail (`findFamilies`). */
+.gmfind { margin-bottom: var(--sp-3); }
 /* Convert's footer: the progress and result lines only while they say something. */
 #panel-gm-convert .fpfoot > .sub:empty, #panel-gm-convert .fpfoot > #cresult:empty { display: none; }
 /* Installed: a row per file — what it is, what it serves — and its buttons. */

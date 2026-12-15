@@ -566,13 +566,14 @@ needs a Vulkan device and nothing else.
   files nothing is writing. Three files download at once. Answered on the connection
   thread — downloads have their own lane, not the GPU queue. An unknown id is a 400.
 - `GET /installed` — every model file yasdig sees, for the Models tab's *Installed*:
-  `{groups: [{id, title}], items: [{id, group, name, label, bytes, what, families}]}`.
+  `{groups: [{id, title}], items: [{id, group, name, label, bytes, modified_ms, what, families}]}`.
   `id` is `<root>/<path>`, root one of `models`, `video`, `loras`, `upscalers`,
   `agents` — the only way the page names a file. `group` is `checkpoints`, `video`,
   `loras`, `encoders`, `vaes`, `upscalers`, `agents` or `other` (what can't be used,
   with why in `what`); `families` are labels of every family it serves. A file both
   the image and video scans find is one item. An agent is one item for its model and
-  projector.
+  projector. Items are by group, then by `label` with case ignored. `modified_ms` is the
+  file's modification time (0 when unknown).
 - `POST /installed/delete {id}` — deletes the item's file(s) and `.part`, never a
   folder; answers `{note}` (anything left to say, e.g. a `models.toml` entry naming
   it). A 400 for an id not in a fresh listing, while any job is queued or running,

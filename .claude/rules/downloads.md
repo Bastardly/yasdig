@@ -72,6 +72,11 @@ the whitelist (in a fresh `list`). `group_of` is by role alone (unusable LoRAs a
 upscalers are `other`); `families_of` is every family with a slot that fits.
 Fetched on entering the tab and on `downloadsChanged`, never on the progress poll.
 Built with the rail, so the first `refresh` waits for both answers.
+**Sorted by `label`** (`config::name_order`), never `name`: `name` carries the subfolder.
+Each Installed panel has a `listBar` (`bars`, made in `build()`; its host sits
+*outside* `data-gmbody`, so a redraw never eats a half-typed search). The rail's
+`#gmfind`/`#gmfits` hide family buttons and emptied folds (`findFamilies`), never
+reorder them; neither is remembered.
 
 - **Delete is `inventory::delete`** (`POST /installed/delete`, connection thread):
   `find` in a fresh list, refused while *any* job is in the queue (which job reads

@@ -20,9 +20,13 @@ repackage carries the original's — so check it before using what you make; eve
 card links the pages its files come from. Its **Upscalers** cards fetch upscaler models
 into the upscaler folder the same way. Downloads run beside renders,
 not in their queue. [Intro to models](https://yasdig.com/guide/models/) on yasdig.com
-explains what the files are and where to find more.
+explains what the files are and where to find more. **Find a model**, above the rail,
+narrows its families to those whose name, card or file holds every word you type;
+**Fits this GPU** keeps only families with a set that fits in this card's memory.
 
-**Installed**, at the top of the same rail, lists what is already on disk by kind —
+**Installed**, at the top of the same rail, lists what is already on disk by kind (each panel
+has a search row: by name, what it is or a family it serves, a family filter, and
+sorting by name, size or newest) —
 checkpoints, video models, LoRAs, text encoders, VAEs, upscalers, agent models, voice
 models, and *Other* for files that can't be used here, with the reason — each with its size and
 the families it serves, read from its header like everything else. **Delete** removes

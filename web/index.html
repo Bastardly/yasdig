@@ -963,6 +963,12 @@
        `/catalog`. -->
   <div class="workspace" id="tab-models" hidden>
   <nav class="wsrail" aria-label="Models">
+    <!-- Narrows the download families below (getmodels.js `findFamilies`);
+         Installed's panels each have a search row of their own. -->
+    <div class="gmfind">
+      <input type="search" id="gmfind" placeholder="Find a model" aria-label="Find a model to download">
+      <div class="checks" id="gmfitswrap" hidden><label><input type="checkbox" id="gmfits"> Fits this GPU</label></div>
+    </div>
     <div id="gmrail" class="railbtns gmrail"></div>
   </nav>
   <div class="stage gmstage">
