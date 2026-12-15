@@ -59,6 +59,7 @@ pub const WEB_FILES: &[WebFile] = &[
     row!("js/dom.js", "text/javascript; charset=utf-8"),
     row!("js/getmodels.js", "text/javascript; charset=utf-8"),
     row!("js/gridmark.js", "text/javascript; charset=utf-8"),
+    row!("js/listtools.js", "text/javascript; charset=utf-8"),
     row!("js/hints.js", "text/javascript; charset=utf-8"),
     row!("js/image.js", "text/javascript; charset=utf-8"),
     row!("js/jobs.js", "text/javascript; charset=utf-8"),

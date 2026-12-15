@@ -21,6 +21,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// The order every model list is shown in: by name as a person reads it, so
+/// `apple` sits beside `Apple` rather than after every capital (asked for,
+/// 2026-12-15: byte order read as random). Ties fall back to bytes, so the
+/// order is total and stable.
+pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     /// Optional as a table: a `models.toml` the first run wrote may have no
@@ -3290,7 +3298,7 @@ impl Config {
         let dir = self.upscaler_dir();
         let mut out = Vec::new();
         walk(&dir, &dir, 0, &mut out);
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out.sort_by(|a, b| name_order(&a.name, &b.name));
         out
     }
 
@@ -3548,7 +3556,7 @@ impl Config {
             }
         }
         out.extend(self.narrated_models());
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out.sort_by(|a, b| name_order(&a.name, &b.name));
         out
     }
 
@@ -3876,7 +3884,7 @@ impl Config {
             .filter(|f| (slot.fits)(&f.role))
             .map(|f| PartOption { name: self.part_name(&f.path), path: f.path.clone() })
             .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out.sort_by(|a, b| name_order(&a.name, &b.name));
         out
     }
 
@@ -4019,7 +4027,7 @@ impl Config {
             );
             out.push(self.entry(&settings, &scan, &empty, name, description, f.path.clone(), true));
         }
-        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out.sort_by(|a, b| name_order(&a.name, &b.name));
         out
     }
 

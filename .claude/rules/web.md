@@ -57,6 +57,7 @@ only `js/app.js`.
 | `image.js` | Image tab: its panels, models, `render` (stage + Info), escalations, runs, Save |
 | `workitems.js` | the Current and Favorites grids, reopening |
 | `gridmark.js` | click-to-mark actions |
+| `listtools.js` | `listBar`, the search/filter/sort row above a list; `pictureSorts`, `modelFilter`, `byName` |
 | `source-slot.js` | source-image slot factory, upload/drop/paste |
 | `loras.js` | LoRA picker factory |
 | `memory.js` | `showError` and the OOM box |

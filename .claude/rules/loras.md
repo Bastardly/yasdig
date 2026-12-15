@@ -88,3 +88,7 @@ base), which is why `loras` is not on `EscalateRequest`.
 - **`loras` is always sent, `[]` included** (missing = keep profile's).
 - **A picked row that stops fitting stays**, with a note. `refresh()` awaits the
   listing fetch.
+- **The select lists only what fits** (`options`): wrong-family and unusable files
+  are hidden, not disabled (asked for, 2026-12-15), counted in one disabled footer
+  option pointing at Models › Installed. The row's own pick is the exception —
+  shown disabled with its reason, or the select would display another LoRA.

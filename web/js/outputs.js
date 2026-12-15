@@ -3,6 +3,7 @@ import { S, escErr } from './state.js';
 import { setBusy, setIdle, onIdle } from './busy.js';
 import { cancelPost, guardClose, lookKey, onPassResult, onViewerResult, setLook, showFullSize, setViewerImage } from './viewer.js';
 import { gridMarks, star, wireStars } from './gridmark.js';
+import { listBar, modelFilter, pictureSorts } from './listtools.js';
 import { passRunning } from './jobs.js';
 import { openOutputClip } from './clipview.js';
 import { playSound } from './sounds.js';
@@ -91,7 +92,39 @@ let gallery = 'outputs';
 let loadSeq = 0;
 const onFavorites = () => gallery === 'favorite-outputs';
 
+// The gallery's whole listing, and `outputs`: what the search row leaves of
+// it, in its order. `outputs` is what the grid draws, what Delete reaches and
+// what ← / → step through, so a search narrows all three alike.
+let listed = [];
 let outputs = [];
+
+const KINDS = [['image', 'Pictures'], ['video', 'Clips'], ['audio', 'Sounds']];
+const kindOf = (o) => (o.video ? 'video' : o.audio ? 'audio' : 'image');
+const bar = listBar({
+  host: 'obar',
+  key: 'outputs',
+  text: (o) => `${o.stem} ${o.prompt ?? ''} ${o.template ?? ''} ${o.video || o.audio ? '' : o.seed}`,
+  filters: [modelFilter, {
+    id: 'kind',
+    label: 'kinds',
+    options: (list) => KINDS.filter(([k]) => list.some((o) => kindOf(o) === k)),
+    test: (o, k) => kindOf(o) === k,
+  }],
+  sorts: pictureSorts((o) => o.created_ms),
+  onChange: () => {
+    const open = outputs[index]?.stem;
+    narrow(open);
+    drawGrid();
+  },
+});
+
+// Re-run the search row, keep the open image's place by name, and drop marks
+// on what it hid: a mark nobody can see must not ride along in a delete.
+function narrow(open) {
+  outputs = bar.apply(listed);
+  index = open ? outputs.findIndex((o) => o.stem === open) : -1;
+  del.prune(outputs.map((o) => o.stem));
+}
 // Which tile is open in the viewer, and the only cursor the arrow keys move.
 // -1 when nothing has been opened yet.
 let index = -1;
@@ -127,7 +160,8 @@ const del = gridMarks({
     all: {
       button: 'odeleteall',
       noun: 'saved image',
-      label: (n) => (n ? `Delete all ${n} unstarred` : 'Delete all unstarred'),
+      label: (n) => (bar.active() ? `Delete ${n} shown, unstarred`
+        : n ? `Delete all ${n} unstarred` : 'Delete all unstarred'),
       // Not on Favorites: emptying that in one press is what it exists to
       // prevent. The same rule as the work-item shelf.
       when: () => !onFavorites(),
@@ -164,11 +198,14 @@ export async function loadOutputs() {
   const mine = ++loadSeq;
   const list = await fetchOutputs(from);
   if (from !== gallery || mine !== loadSeq) return;
-  outputs = list;
-  index = open ? outputs.findIndex((o) => o.stem === open) : -1;
-  del.prune(outputs.map((o) => o.stem));
+  listed = list;
+  narrow(open);
+  drawGrid();
+}
+
+function drawGrid() {
   outputGrid($('ogrid'), outputs, {
-    empty: onFavorites()
+    empty: listed.length ? '<p class="sub">Nothing here matches the search.</p>' : onFavorites()
       ? '<p class="sub">No favorites yet — star an image on Current to keep it.</p>'
       : '<p class="sub">Nothing in work/output/ yet — press "Save to output" '
         + 'under an image on the Image tab, or upload one with Start from.</p>',
@@ -356,6 +393,7 @@ async function saveChanges() {
 
 // Declarations only above this line; everything that touches the DOM is here.
 export function initOutputs() {
+  bar.init();
   del.init();
   $('orefresh').addEventListener('click', loadOutputs);
   $('ocurrent').addEventListener('click', () => setGallery('outputs'));

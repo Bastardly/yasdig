@@ -3,6 +3,7 @@ import { S } from './state.js';
 import { holdTurbo, imageLoras, imageSource, models, render, setParts, setUpscaler, syncCfgPlaceholders,
          syncOutSize, syncParts, syncSeedLine } from './image.js';
 import { gridMarks, star, wireStars } from './gridmark.js';
+import { listBar, modelFilter, pictureSorts } from './listtools.js';
 import { setReferences, syncRefs } from './refs.js';
 import { setCastPicks, syncCastPicks } from './castpicks.js';
 import { setLayout } from './layout.js';
@@ -15,13 +16,38 @@ import { setLayout } from './layout.js';
 // is what it never touches unasked. See `Shelf` in `src/workitems.rs`.
 //
 // A factory, gridMarks' shape: closures only, until `init()`.
-function shelfGrid({ shelf, grid, mode, del, all, empty }) {
+function shelfGrid({ shelf, grid, bar: barHost, mode, del, all, empty }) {
   // The last listing. It carries each item's full settings, so opening one
   // needs no second request.
   let items = [];
+  // What the search row leaves of it, in its order: what the grid draws and
+  // all the delete buttons can reach.
+  let shown = [];
   // Bumped per `load`; only the newest answer may draw.
   let seq = 0;
   const onFavorites = shelf === 'favorites';
+
+  const bar = listBar({
+    host: barHost,
+    key: shelf,
+    text: (w) => `${w.prompt} ${w.typed_prompt ?? ''} ${w.template} ${w.seed} ${w.agent?.title ?? ''}`,
+    filters: [modelFilter, {
+      id: 'by',
+      label: 'makers',
+      options: (list) => [['you', 'Made by you'], ['agent', 'Made by the Assistant']]
+        .filter(([v]) => list.some((w) => (v === 'agent') === !!w.agent)),
+      test: (w, v) => (v === 'agent') === !!w.agent,
+    }],
+    sorts: pictureSorts((w) => w.created_ms),
+    onChange: () => { narrow(); draw(); },
+  });
+
+  // Re-run the search row over the listing, and drop marks on what it hid:
+  // a mark nobody can see must not ride along in the next delete.
+  function narrow() {
+    shown = bar.apply(items);
+    marks.prune(shown.map((w) => w.id));
+  }
 
   // Marking, the buttons above the grid and both requests live in
   // `gridmark.js`, shared with the Outputs gallery — the places on the page
@@ -31,7 +57,9 @@ function shelfGrid({ shelf, grid, mode, del, all, empty }) {
     mode,
     // On Current, only what lives there: a starred item is in user/favorite/,
     // out of reach of a delete here until it is un-starred.
-    ids: () => items.filter((w) => onFavorites || !w.favorite).map((w) => w.id),
+    // Only what the search row shows, too: "Delete all" under a search for
+    // "cat" is "Delete N shown", never the whole shelf.
+    ids: () => shown.filter((w) => onFavorites || !w.favorite).map((w) => w.id),
     reload: loadWorkItems,
     err: (msg) => { $('err').textContent = msg; },
     onMode: () => mark(),
@@ -51,7 +79,8 @@ function shelfGrid({ shelf, grid, mode, del, all, empty }) {
         all: {
           button: all,
           noun: 'work item',
-          label: (n) => (n ? `Delete all ${n} unstarred` : 'Delete all unstarred'),
+          label: (n) => (bar.active() ? `Delete ${n} shown, unstarred`
+            : n ? `Delete all ${n} unstarred` : 'Delete all unstarred'),
         },
       } : {}),
     }],
@@ -74,14 +103,14 @@ function shelfGrid({ shelf, grid, mode, del, all, empty }) {
     }
     if (mine !== seq) return;
     items = got;
-    marks.prune(items.map((w) => w.id));
+    narrow();
     draw();
   }
 
   function draw() {
     const el = $(grid);
-    if (!items.length) {
-      el.innerHTML = `<p class="sub">${empty}</p>`;
+    if (!shown.length) {
+      el.innerHTML = `<p class="sub">${items.length ? 'Nothing here matches the search.' : empty}</p>`;
       marks.sync();
       return;
     }
@@ -91,7 +120,7 @@ function shelfGrid({ shelf, grid, mode, del, all, empty }) {
     // leaves hundreds of entries here, and there is no reason for the page to
     // hold a decoded copy of each. With the dimensions declared, deferring them
     // costs nothing.
-    el.innerHTML = items.map((w) => `<span class="tile">
+    el.innerHTML = shown.map((w) => `<span class="tile">
       <button type="button" data-id="${esc(w.id)}"
         title="${esc(w.prompt)}&#10;${w.width}×${w.height} · seed ${w.seed} · ${esc(w.template)}">
         <img src="/${home(w)}/${esc(w.id)}/thumb.png" alt="" loading="lazy"
@@ -138,7 +167,7 @@ function shelfGrid({ shelf, grid, mode, del, all, empty }) {
     if (item) openItem(item);
   }
 
-  return { init: () => marks.init(), load, mark };
+  return { init: () => { bar.init(); marks.init(); }, load, mark };
 }
 
 // The shelf an item's files are on, as its routes' first segment: Current
@@ -147,11 +176,11 @@ const home = (w) => (w.favorite ? 'favorites' : 'workitems');
 
 const grids = [
   shelfGrid({
-    shelf: 'workitems', grid: 'wigrid', mode: 'wimode', del: 'widelete', all: 'wideleteall',
+    shelf: 'workitems', grid: 'wigrid', bar: 'wibar', mode: 'wimode', del: 'widelete', all: 'wideleteall',
     empty: 'No work items yet — generate something.',
   }),
   shelfGrid({
-    shelf: 'favorites', grid: 'figrid', mode: 'fimode', del: 'fidelete',
+    shelf: 'favorites', grid: 'figrid', bar: 'fibar', mode: 'fimode', del: 'fidelete',
     empty: 'No favorites yet — star a work item to keep it.',
   }),
 ];

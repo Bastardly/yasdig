@@ -276,6 +276,16 @@ clears the marks.
 first: marking is visible and reversible, and emptying the directory is neither. The
 Outputs tab has the same controls, working the same way.
 
+**Search, filter and sort.** The row above the grid narrows it as you type: every word
+must appear in the prompt, the model's name or the seed. The selects beside it show
+one model's pictures, or only what you or the Assistant made, and **Show all** clears
+them (the search stays). The sort menu orders by date, model, size or shape. While
+anything is narrowing the grid, the count says how many are shown and the delete button
+reads **Delete N shown, unstarred**: it deletes only what you can see. Only the sort is
+remembered; the search and the filters start empty each time the page loads. The
+Outputs tab has the same row, with a filter for pictures, clips and sounds, and ← / →
+in the viewer step through only what it shows.
+
 ### Favorites
 
 Which is the problem: a grid of every image you have ever made is used by emptying
@@ -382,9 +392,11 @@ it. An SDXL LoRA does nothing to a Z-Image, and stable-diffusion.cpp won't say s
 renders, and the picture comes back as though you hadn't attached it. So each LoRA is
 identified the way a checkpoint is — by the names of the weights inside it, never by
 its filename or its metadata, which is often wrong (one popular SDXL LoRA calls itself
-SD 1.5 in its own header) — and one for another family is listed greyed out with what
-it is *for*. Switch the model and the list re-greys; a LoRA already picked that no
-longer fits stays on its row with a line saying why, and Generate refuses it rather
+SD 1.5 in its own header) — and the list offers only the ones that fit. The rest are
+hidden, counted in a last greyed line ("12 more not for this model") that points to
+**Models › Installed**, where every LoRA is listed with what it is *for*. Switch the
+model and the list follows; a LoRA already picked that no longer fits stays on its row
+with a line saying why, and Generate refuses it rather
 than running without it. A LoRA nothing could identify is offered for every model —
 refusing a file that works would be worse. `doctor` prints each LoRA's family.
 

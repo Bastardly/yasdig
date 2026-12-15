@@ -29,7 +29,10 @@ function fetchLoras(force) {
     loading = (async () => {
       try {
         const list = await getJSON('/loras');
-        available = Array.isArray(list) ? list : [];
+        // By the label the select shows: the server lists by path, whose
+        // subfolders read as no order at all (2026-12-15).
+        available = Array.isArray(list)
+          ? list.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' })) : [];
       } catch {
         available = [];
       }
@@ -45,19 +48,28 @@ function fetchLoras(force) {
 // a Wan or Flux.2 dev one lists none, so it fits nothing on this tab.
 const fits = (l, family) => !family || l.families.includes(family);
 
-// Everything the picker knows how to render for. An unusable file is kept and
-// disabled rather than dropped, matching what the server publishes and why: "my
-// LoRA isn't in the list" is a much worse thing to debug than "my LoRA is in the
-// list and says why it can't be used". A LoRA for another family is the same
-// case, and says which family it is for.
+// What the picker offers for `family`: usable LoRAs that fit it. The rest are
+// hidden rather than listed disabled (asked for, 2026-12-15: a folder of LoRAs
+// for other models buried the few that fit). "My LoRA isn't in the list" is
+// still answered — the footer line counts what is hidden and points at
+// Models › Installed, which lists every file with its base. The row's own pick
+// is the one exception: a LoRA picked before the model changed stays shown,
+// disabled and saying why, beside the row's red line, or the select would
+// silently show another LoRA than the one the row holds.
 const why = (l, family) => (!l.usable ? l.note : fits(l, family) ? '' : 'for ' + l.base);
-const options = (selected, family) => available.map((l) => {
-  const no = why(l, family);
-  return `
+const options = (selected, family) => {
+  const shown = available.filter((l) => !why(l, family) || l.name === selected);
+  const hidden = available.length - shown.length;
+  const opts = shown.map((l) => {
+    const no = why(l, family);
+    return `
   <option value="${esc(l.name)}"${no ? ' disabled' : ''}${
     l.name === selected ? ' selected' : ''} title="${esc(no)}">${
     esc(l.label)}${no ? ' — ' + esc(no) : ''}</option>`;
-}).join('');
+  }).join('');
+  return opts + (hidden ? `
+  <option disabled value="">${hidden} more not for this model — see Models › Installed</option>` : '');
+};
 
 // `rows` is the container the rows are drawn into, `add` the button that appends
 // one. Both are element ids, so an instance is one object literal per tab.

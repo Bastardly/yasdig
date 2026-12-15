@@ -258,7 +258,12 @@ pub fn list(cfg: &Config) -> Vec<Item> {
         i.named_by = named.iter().filter(|(p, _)| i.paths.contains(p)).map(|(_, n)| n.clone()).collect();
     }
     let rank = |g: &str| GROUPS.iter().position(|(k, _)| *k == g).unwrap_or(GROUPS.len());
-    items.sort_by(|a, b| rank(a.group).cmp(&rank(b.group)).then_with(|| a.name.cmp(&b.name)));
+    // By the label a row shows, not `name`: `name` carries the subfolder
+    // (`sdxl/Foo.safetensors`), so sorting on it read as random beside the
+    // labels (2026-12-15). `name` breaks ties, between same-stem files.
+    items.sort_by(|a, b| {
+        rank(a.group).cmp(&rank(b.group)).then_with(|| crate::config::name_order(&a.label, &b.label)).then_with(|| a.name.cmp(&b.name))
+    });
     items
 }
 
@@ -398,6 +403,21 @@ mod tests {
         let fams = families_of(&Role::Vae(VaeKind::Wan21));
         assert!(fams.contains(&VideoFamily::WanDense.label()), "{fams:?}");
         assert!(fams.iter().any(|l| ImageFamily::ALL.iter().any(|f| f.label() == *l)), "{fams:?}");
+    }
+
+    // Rows sort by the label they show, case ignored — not by the path under
+    // the root, whose subfolder put `z/apple` after `Banana` (2026-12-15).
+    #[test]
+    fn a_group_lists_by_its_shown_label() {
+        let (_root, cfg) = config("yasdig-inv-order");
+        let dir = cfg.lora_dir();
+        for rel in ["z/apple.safetensors", "Banana.safetensors", "a/cherry.safetensors"] {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"not a safetensors file").unwrap();
+        }
+        let labels: Vec<String> = list(&cfg).into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["apple", "Banana", "cherry"]);
     }
 
     #[test]

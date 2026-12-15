@@ -4,6 +4,7 @@ paths:
   - "src/pngmeta.rs"
   - "web/js/workitems.js"
   - "web/js/gridmark.js"
+  - "web/js/listtools.js"
   - "web/js/outputs.js"
 ---
 
@@ -42,6 +43,12 @@ its own mode radios, marks and Delete; *Delete all* is Current's only.
   find a stem in either gallery). `outputGrid` draws stars only when passed `star`.
 - **`gridMarks`' `ids()` is what the actions may reach** — on Current it leaves
   favourites out, so they can't be marked (`locked`) or counted by *Delete all*.
+- **The search row narrows `ids()` too** (`listBar` in `listtools.js`; `shown` in
+  `shelfGrid`, `outputs` vs `listed` in `outputs.js`). *Delete all* under a search
+  is "Delete N shown", and a narrow prunes marks to what is shown. On Outputs the
+  shown list is also the ←/→ cursor. **Only the sort persists** (localStorage
+  `yasdig.sort.<key>`, asked for); search and filters reset on load. No sort may
+  read `favorite` (a star must not move a tile).
 
 `gridmark.js` holds the actions table (`value`, `button`, `mark`, `label`, `route`
 thunk, `key`, optional `all`), today delete alone, with one shared marked `Set`.

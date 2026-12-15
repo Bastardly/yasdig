@@ -516,6 +516,12 @@ input[type=number] { font-family: var(--font-num); font-variant-numeric: tabular
 .wishelf { display: flex; gap: var(--sp-1); }
 .wimodes label, .checks label { display: inline-flex; align-items: center; gap: var(--sp-1); margin: 0; }
 .wimodes input, .checks input { width: auto; padding: 0; accent-color: var(--state); }
+/* Search, filters and sort above a list (listtools.js): one wrapping row, the
+   search box taking what the selects leave. */
+.listbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: var(--sp-2) 0; }
+.listbar input[type=search] { flex: 1 1 12rem; min-width: 8rem; width: auto; }
+.listbar select { width: auto; flex: 0 0 auto; }
+.listbar .meta { white-space: nowrap; }
 
 /* ============================ The result column ============================ */
 
