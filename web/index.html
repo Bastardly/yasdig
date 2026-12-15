@@ -1918,6 +1918,25 @@
   </div>
   <div id="castpickgrid" class="wigrid castgrid"></div>
 </dialog>
+<!-- The Assistant panel's Chats… (chatlist.js): one tab's chats as a list, to
+     find one by its words and to prune them — the work-item grid's modes,
+     star and Delete (gridmark.js). A starred chat is in user/favorite_chats/,
+     out of reach of a delete here, as a starred work item is. -->
+<dialog id="chatsdlg" aria-labelledby="chatstitle">
+  <div class="wihead">
+    <b id="chatstitle">Chats</b>
+    <span class="wimodes">
+      <label><input type="radio" name="chmode" value="open" checked> Click to open</label>
+      <label><input type="radio" name="chmode" value="delete"> Click to delete</label>
+    </span>
+    <button id="chdelete" class="btn btn-danger" hidden></button>
+    <button id="chdeleteall" class="btn btn-danger" hidden></button>
+    <button type="button" id="chclose" class="btn">Close</button>
+  </div>
+  <div class="listbar" id="chbar"></div>
+  <div id="cherr" class="err"></div>
+  <div id="chgrid" class="wigrid castgrid chatgrid"></div>
+</dialog>
 <dialog id="picker">
   <div class="wihead">
     <b id="picktitle">Pick a picture</b>

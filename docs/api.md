@@ -770,6 +770,10 @@ the chat, whose `rev` moves on every write.
   state, thumb, context}]`, newest change first; Current lists starred ones too.
   `context` is `"image"` or `"video"`: the tab whose panel holds it (a chat from before
   the panels is the Image tab's, or the Video tab's when it has a film).
+- `GET /chats-text` — `[{id, text}]` for every chat on either shelf: the title, what
+  the person typed and the agent's replies and prompts, capped at 8,000 bytes. What the
+  Chats dialog searches; a route of its own so `/chats`, which the panels re-read
+  often, stays small.
 - `POST /chats/new` — `{ template, agent?, video?, context?, settings? }`: a chat on that
   model. `context` (default `image`) is the panel; an Image chat's `settings` are the
   Image tab's controls as a `/generate` body, which its rounds draw with — without them,

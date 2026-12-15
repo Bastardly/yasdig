@@ -76,6 +76,7 @@ only `js/app.js`.
 | `settings.js` / `modelsettings.js` | Settings form from `FIELDS`; *Per model* card |
 | `assistant.js` | the Assistant panel (`mountAssistant`, per tab): chats, the composer, following a turn, the Image tab's controls both ways |
 | `board.js` | a Video chat's film: following its own Video (`followVideo`, `holdVideo`), part 1's first-frame buttons, the Cast panel |
+| `chatlist.js` | the Assistant's *Chats…* dialog: one tab's chats as a list, search (`/chats-text`), star, click-to-delete |
 | `chatview.js` / `agentperms.js` | a chat as HTML, pure; Settings → Agent's whitelist |
 | `app.js` | `showTab`, boot order |
 

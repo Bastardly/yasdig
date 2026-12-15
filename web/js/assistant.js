@@ -9,6 +9,7 @@ import { openCastEditor } from './casteditor.js';
 import { videoSettings } from './video.js';
 import { currentVideo } from './storyboard.js';
 import { wireHints } from './hints.js';
+import { openChats } from './chatlist.js';
 
 // ---- The Assistant panel ------------------------------------------------------
 //
@@ -38,6 +39,7 @@ const MARKUP = `
   <div class="fpbody chatcol">
     <div class="chathead">
       <select class="achats" aria-label="Chat" title="Your chats on this tab, newest first"></select>
+      <button type="button" class="btn achatlist" title="Find a chat by its words, and delete several at once">Chats…</button>
       <button type="button" class="btn astar" title="Keep this chat in Favorites">&#9734;</button>
       <button type="button" class="btn btn-danger adel" title="Delete this chat">Delete</button>
     </div>
@@ -586,6 +588,18 @@ export function mountAssistant({ pane, panel, settings = null, apply = null, edi
   });
   q('astar').addEventListener('click', star);
   q('adel').addEventListener('click', del);
+  // The dialog may delete the chat on show: then the panel starts a new one,
+  // as its own Delete does.
+  q('achatlist').addEventListener('click', () => openChats({
+    pane,
+    current: chatId,
+    open: openChat,
+    changed: async () => {
+      await loadChats();
+      if (data && !chats.some((c) => c.id === chatId())) newChat();
+      else if (data) openChat(chatId());
+    },
+  }));
   q('asend').addEventListener('click', send);
   q('astop').addEventListener('click', async () => {
     if (!data) return;

@@ -970,6 +970,38 @@ impl Chat {
         }
     }
 
+    /// What the Chats dialog's search matches: the title, what the person
+    /// typed, and the agent's replies and prompts — the words someone would
+    /// remember a chat by. Capped, so a long film chat doesn't make the
+    /// listing heavy; the first words are the ones a chat is remembered by.
+    pub fn search_text(&self) -> String {
+        const CAP: usize = 8_000;
+        let mut out = self.title.clone();
+        for m in &self.messages {
+            let parts: [&str; 2] = match m {
+                Msg::User { text, .. } => [text, ""],
+                Msg::Agent { reply, prompt, .. } => [reply, prompt.as_deref().unwrap_or("")],
+                _ => continue,
+            };
+            for p in parts.into_iter().filter(|p| !p.is_empty()) {
+                out.push(' ');
+                out.push_str(p);
+            }
+            if out.len() >= CAP {
+                break;
+            }
+        }
+        // On a char boundary: a cut through a multi-byte letter would panic.
+        if out.len() > CAP {
+            let mut end = CAP;
+            while !out.is_char_boundary(end) {
+                end -= 1;
+            }
+            out.truncate(end);
+        }
+        out
+    }
+
     /// The newest picture the chat shows, for its tile.
     pub fn newest_image(&self) -> Option<&ImageRef> {
         self.messages.iter().rev().find_map(|m| match m {
@@ -1196,6 +1228,20 @@ mod tests {
 
     fn chat(id: &str) -> Chat {
         Chat::new(id.into(), serde_json::json!({"prompt": "a cat", "template": "sdxl"}), None)
+    }
+
+    // The Chats dialog searches the title and what was said, and a chat of
+    // any length comes back capped — on a letter, never through one.
+    #[test]
+    fn search_text_holds_the_words_and_stops_on_a_letter() {
+        let mut c = chat("a");
+        c.title = "Red hat".into();
+        c.messages.push(Msg::User { n: 1, ms: 0, text: "give him a hat".into(), images: Vec::new() });
+        let t = c.search_text();
+        assert!(t.starts_with("Red hat") && t.contains("give him a hat"), "{t}");
+        c.messages.push(Msg::User { n: 2, ms: 0, text: "æ".repeat(9_000), images: Vec::new() });
+        let t = c.search_text();
+        assert!(t.len() <= 8_000 && t.len() > 7_000, "{}", t.len());
     }
 
     #[test]

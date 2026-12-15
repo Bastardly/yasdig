@@ -25,6 +25,7 @@ import { initCast, loadCast } from './cast.js';
 import { initCastEditor } from './casteditor.js';
 import { initVideo, layoutVideoTab } from './video.js';
 import { initAssistants, mountAssistant } from './assistant.js';
+import { initChatList } from './chatlist.js';
 import { initBoard } from './board.js';
 import { initConvert } from './convert.js';
 import { initMerge } from './merge.js';
@@ -206,6 +207,7 @@ mountAssistant({
 });
 mountAssistant({ pane: 'video', panel: $('panel-vid-assist') });
 initAssistants();
+initChatList();
 // The Video chat's film: its own Video followed, and the Cast panel.
 initBoard();
 initConvert();

@@ -1119,7 +1119,11 @@ The **Assistant** panel (on the Image and Video tabs' rails) is a chat with a sm
 language model that runs on your own GPU, the way the image models do. It needs an agent
 model (Models → *Agent models*; the 4B fits an 8 GB card). Each tab keeps its own
 chats — pick one, or *New chat*, at the top of the panel, with ☆ to keep it in
-Favorites and *Delete*. The Image tab's chats work on pictures (below); the Video tab's
+Favorites and *Delete*. **Chats…** beside them opens every chat on that tab as a list, each with its newest picture:
+the search row finds one by its title or anything said in it, and the work items'
+*Click to delete*, star and **Delete all unstarred** (or **Delete N shown, unstarred**
+under a search) prune them. Starred chats are out of reach of a delete there.
+The Image tab's chats work on pictures (below); the Video tab's
 write storyboards for films (*From the Assistant*, under Video). There is one *Send*:
 say what you want, and the agent decides whether that is an answer, a picture, a
 description, a session that improves or a comparison.

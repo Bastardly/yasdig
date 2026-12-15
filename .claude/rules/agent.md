@@ -7,6 +7,7 @@ paths:
   - "web/js/assistant.js"
   - "web/js/board.js"
   - "web/js/chatview.js"
+  - "web/js/chatlist.js"
   - "web/js/agentperms.js"
   - "web/js/enhance.js"
 ---
@@ -407,4 +408,10 @@ Break silently:
   and H3 continues: none, the prompt is the only road a look has (`specs/assistant.md`,
   *Cast in a prompt*). The three image `ENHANCE_CASES`
   hold it, the person's own change kept (a blue shirt).
+- **The Chats dialog** (`chatlist.js`, one `#chatsdlg` for both panels; `openChats` names
+  the panel) is a `gridMarks` grid over `/chats` of the panel's `context`: starred
+  chats are out of reach of its deletes (they're in `user/favorite_chats/`), and its
+  search reads `/chats-text` (`Chat::search_text`, capped), fetched on open only, never
+  added to `/chats`. After a delete or star it calls the panel's `changed`, which
+  starts a new chat if the shown one is gone.
 - **No `data-help` on a `<button>`**: `wireHints` would nest a button in it.

@@ -27,6 +27,7 @@ pub fn route(
         ("GET", "/agents") => agents(conn, cfg),
         ("GET", "/chats") => listing(conn, cfg, Shelf::Work),
         ("GET", "/favorite-chats") => listing(conn, cfg, Shelf::Favorites),
+        ("GET", "/chats-text") => chats_text(conn, cfg),
         ("POST", "/chats/new") => new_chat(conn, cfg, body),
         ("POST", "/chats/delete") => delete(conn, cfg, body, Shelf::Work),
         ("POST", "/favorite-chats/delete") => delete(conn, cfg, body, Shelf::Favorites),
@@ -136,6 +137,19 @@ fn summary(c: &Chat) -> Value {
 
 fn listing(conn: &mut Connection, cfg: &Config, shelf: Shelf) -> Result<()> {
     let list: Vec<Value> = super::store(cfg).listing(shelf).iter().map(summary).collect();
+    ok(conn, Value::Array(list))
+}
+
+/// What the Chats dialog's search matches, per chat on either shelf:
+/// `[{id, text}]`. A route of its own rather than a field on `/chats`, which
+/// every panel re-reads after each turn, so the words travel only when the
+/// dialog opens.
+fn chats_text(conn: &mut Connection, cfg: &Config) -> Result<()> {
+    let list: Vec<Value> = super::store(cfg)
+        .listing(Shelf::Work)
+        .iter()
+        .map(|c| json!({ "id": c.id, "text": c.search_text() }))
+        .collect();
     ok(conn, Value::Array(list))
 }
 

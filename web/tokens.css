@@ -131,6 +131,7 @@
                             size, because they are the same strip of pictures
                             doing the same job on two tabs */
   --thumb-h-pick: 140px; /* the first-frame picker */
+  --thumb-chat: 64px; /* a Chats dialog row's picture, square */
   --thumb-h-chosen: 120px; /* the one chosen image, above its buttons */
   --thumb-h-try: 72px;   /* a try in the cast editor's strip */
   --cast-chip-pic: 32px; /* a cast member's picture on its chip in the Prompts panel */

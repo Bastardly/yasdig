@@ -89,7 +89,8 @@ and leaves the sidecar; the page cache-busts the tile (`edited` in `outputs.js`)
 - **Deleting is `gridmark.js`**, shared with the work-item grid.
   **Delete all = the same request with every id.** One of eight `confirm()`s
   (with Close server, Jobs Stop/Remove, the Outputs viewer's unsaved edit, redrawing a film's first frame,
-  deleting the Assistant's chat — the panel has no click-to-delete grid — closing the cast editor
+  deleting the Assistant's chat from its panel (the *Chats…* dialog, `chatlist.js`, is a
+  `gridMarks` grid and uses its own confirm) — closing the cast editor
   with tries unsaved, and deleting a model file in Installed, which names what uses it).
 - **`outputGrid` is the one tile** (`height`, `empty`, `onPick`, optional `star`); height must match
   `.wigrid`.

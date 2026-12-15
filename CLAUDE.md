@@ -79,7 +79,7 @@ A new trap goes in the area's file, not here; a new source file goes in its `pat
 | the catalog, downloads, Installed, model notes, the Models tab | `downloads.md` | `catalog.*`, `downloads.*`, `inventory.rs`, `notes.*`, `getmodels.js` |
 | memory modes and OOM, live preview, step caching, samplers/schedulers | `sd-cli.md` | `src/sd.rs`, `memory.js` |
 | the job queue, Stop/skip, loops, Close server | `jobs.md` | `jobs.*`, `shutdown.rs`, `busy.js`, `alive.js` |
-| the Assistant: driver, chats, sessions, knobs, skills, Enhance, films and the board | `agent.md` | `src/agent/`, `llm.rs`, `agents.rs`, `llm/`, `assistant.js`, `board.js` |
+| the Assistant: driver, chats, sessions, knobs, skills, Enhance, films and the board | `agent.md` | `src/agent/`, `llm.rs`, `agents.rs`, `llm/`, `assistant.js`, `chatlist.js`, `board.js` |
 | Refine & adjust: Redraw, Extend, Edit, Scale, History, References, sliders, area, brushes, text, panes, tooltips | `viewer.md` | `viewer.js`, `redraw.js`, `refs.js`, `redraw.rs`, `area.rs`, `brush.rs`, `edits.rs` |
 | any page work: stylesheet tokens, the module table and its rules, `<prompt-box>` | `web.md` | anything under `web/`, `src/web.rs` |
 | settings layers, per-model settings, prompt variables, **adding a per-model or video knob** | `settings.md` | `settings.rs`, `variables.rs`, `settings.js`, `modelsettings.js` |
