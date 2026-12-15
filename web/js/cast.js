@@ -1,5 +1,6 @@
 import { $, esc, getJSON } from './dom.js';
 import { gridMarks } from './gridmark.js';
+import { listBar } from './listtools.js';
 import { KIND_LABEL, onCastChanged, openCastEditor } from './casteditor.js';
 
 // ---- The Cast tab ---------------------------------------------------------------
@@ -24,7 +25,24 @@ export async function fetchCast() {
   }
 }
 
-const shown = () => entries.filter((e) => !kind || e.kind === kind);
+// The kind buttons, then the search row (name, look, how they speak), in the
+// row's order. By name is the server's (`CastStore::list`, drafts last) and
+// the default (asked for, 2026-12-15); an id is `c{ms}`, so it dates one.
+const made = (e) => Number(String(e.id).slice(1).split('-')[0]) || 0;
+const bar = listBar({
+  host: 'ctbar',
+  key: 'cast',
+  text: (e) => `${e.name} ${e.look ?? ''} ${e.speaks ?? ''}`,
+  sorts: [
+    ['name', 'By name', null],
+    ['newest', 'Newest first', (a, b) => made(b) - made(a)],
+    ['oldest', 'Oldest first', (a, b) => made(a) - made(b)],
+  ],
+  onChange: () => drawGrid(),
+});
+const shown = () => bar.apply(entries.filter((e) => !kind || e.kind === kind));
+// What the grid last drew, which is what a delete may reach.
+let drawn = [];
 
 // One tile: the picture (or the name's first letter, for a draft not drawn
 // yet) and the name with its kind under it. `data-id` like the work items'.
@@ -43,7 +61,7 @@ export function castTile(e, height = 200) {
 const del = gridMarks({
   grid: 'ctgrid',
   mode: 'ctmode',
-  ids: () => shown().map((e) => e.id),
+  ids: () => drawn.map((e) => e.id),
   reload: loadCast,
   err: (msg) => { $('cterr').textContent = msg; },
   onMode: () => markGrid(),
@@ -64,8 +82,9 @@ function markGrid() {
 
 function drawGrid() {
   const list = shown();
+  drawn = list;
   $('ctgrid').innerHTML = list.map((e) => castTile(e)).join('')
-    || `<p class="sub">${entries.length ? 'None of this kind yet.'
+    || `<p class="sub">${entries.length ? (bar.active() ? 'Nothing here matches the search.' : 'None of this kind yet.')
       : 'No cast yet. New cast… makes one: a name, how they look, and a picture drawn from it.'}</p>`;
   del.prune(list.map((e) => e.id));
   markGrid();
@@ -86,6 +105,7 @@ function setKind(k) {
 }
 
 export function initCast() {
+  bar.init();
   del.init();
   $('ctkinds').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-kind]');

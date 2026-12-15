@@ -16,6 +16,9 @@ characters, places and props — a film's `Member` with a life of its own (`Memb
 reused; the page labels `thing` *Prop*). `cast.json`, `picture.png`, `sheet.png`,
 `voice.wav`, `thumb.png`, `tries/`. Under `user/`: nothing sweeps it, so no Favorites
 shelf, and Close server's clear never reaches it.
+**The tab's grid is the kind buttons, then a `listBar`** (`cast.js`): by name is the
+server's order and the default (asked for); newest/oldest read the id (`c{ms}`).
+`gridMarks`' `ids()` is `drawn`, what the grid last showed.
 
 - **An entry copies in, never adopts.** A picture or voice from Outputs is copied into
   its folder (`CastStore::save`); deleting either side never breaks the other.

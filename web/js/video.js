@@ -5,6 +5,7 @@ import { soonJobs, stopKind, stopAllKind } from './jobs.js';
 import { clip, renderVideo, stopPlayback, clearClip, openStage } from './player.js';
 import { initClipView } from './clipview.js';
 import { gridMarks, star, wireStars } from './gridmark.js';
+import { byName, listBar } from './listtools.js';
 import { shotState, rowMatches, sentRow, shotOutdated, partNeighbours, ownShift, withShift, promptChars, asksFirst, ALL } from './shots.js';
 import {
   initStoryboard, setVideo, currentVideo, currentShotId, clipOf, shotNow, sceneOf, shotName, refreshFrom, followShot,
@@ -1715,16 +1716,49 @@ async function cancelClip() {
 // alone. A star moves a clip between the two (`VideoStore::favorite`); its id
 // stays, and so does every URL under `/videos/{id}/`. `shelfGrid` in
 // `workitems.js` is the same shape for stills.
-function clipGrid({ list, del, grid, mode, delBtn, all, empty }) {
+function clipGrid({ list, del, grid, bar: barHost, mode, delBtn, all, empty }) {
   let items = [];
+  // What the search row leaves of `items`, in its order: what the grid draws
+  // and the deletes reach. `items` stays whole for `loadClips`' drafts.
+  let shown = [];
   let seq = 0;
   const onFavorites = list === '/favorite-clips';
+  const bar = listBar({
+    host: barHost,
+    key: onFavorites ? 'favorite-clips' : 'videos',
+    text: (v) => `${videoName(v)} ${(v.clips ?? []).map((c) => `${c.prompt} ${c.model}`).join(' ')}`,
+    filters: [{
+      id: 'model',
+      label: 'models',
+      options: (vs) => [...new Set(vs.flatMap((v) => (v.clips ?? []).map((c) => c.model)).filter(Boolean))]
+        .sort(byName).map((m) => [m, m]),
+      test: (v, m) => (v.clips ?? []).some((c) => c.model === m),
+    }, {
+      id: 'made',
+      label: 'videos',
+      options: (vs) => [['made', 'Generated'], ['plan', 'Not generated']]
+        .filter(([k]) => vs.some((v) => (k === 'made') === generated(v))),
+      test: (v, k) => (k === 'made') === generated(v),
+    }],
+    // Newest first is the listing's own order; by title is the alphabetical
+    // one (asked for: alphabetical where nothing else makes more sense).
+    sorts: [
+      ['newest', 'Newest first', null],
+      ['oldest', 'Oldest first', (a, b) => Number(a.created_ms) - Number(b.created_ms)],
+      ['title', 'By title', (a, b) => byName(videoName(a), videoName(b)) || Number(b.created_ms) - Number(a.created_ms)],
+    ],
+    onChange: () => { narrow(); draw(); },
+  });
+  function narrow() {
+    shown = bar.apply(items);
+    marks.prune(shown.map((c) => c.id));
+  }
   const marks = gridMarks({
     grid,
     mode,
     // On Current, only what lives there: a starred clip is out of reach of a
-    // delete here until it is un-starred.
-    ids: () => items.filter((c) => onFavorites || !c.favorite).map((c) => c.id),
+    // delete here until it is un-starred. And only what the search row shows.
+    ids: () => shown.filter((c) => onFavorites || !c.favorite).map((c) => c.id),
     reload: loadClips,
     err: (msg) => { $('verr').textContent = msg; },
     onMode: () => mark(),
@@ -1735,7 +1769,14 @@ function clipGrid({ list, del, grid, mode, delBtn, all, empty }) {
       label: (n) => `Delete ${n} selected`,
       route: () => del,
       key: 'ids',
-      ...(all ? { all: { button: all, noun: 'video', label: (n) => (n ? `Delete all ${n} unstarred` : 'Delete all unstarred') } } : {}),
+      ...(all ? {
+        all: {
+          button: all,
+          noun: 'video',
+          label: (n) => (bar.active() ? `Delete ${n} shown, unstarred`
+            : n ? `Delete all ${n} unstarred` : 'Delete all unstarred'),
+        },
+      } : {}),
     }],
   });
 
@@ -1752,19 +1793,19 @@ function clipGrid({ list, del, grid, mode, delBtn, all, empty }) {
     }
     if (mine !== seq) return [];
     items = got;
-    marks.prune(items.map((c) => c.id));
+    narrow();
     draw();
     return items;
   }
 
   function draw() {
     const el = $(grid);
-    if (!items.length) {
-      el.innerHTML = `<p class="sub">${empty}</p>`;
+    if (!shown.length) {
+      el.innerHTML = `<p class="sub">${items.length ? 'No video matches the search.' : empty}</p>`;
       marks.sync();
       return;
     }
-    el.innerHTML = items.map(videoTile).join('');
+    el.innerHTML = shown.map(videoTile).join('');
     for (const b of el.querySelectorAll('button[data-id]')) {
       b.addEventListener('click', () => click(b.dataset.id));
     }
@@ -1798,8 +1839,13 @@ function clipGrid({ list, del, grid, mode, delBtn, all, empty }) {
     if (c) clickClip(c);
   }
 
-  return { init: () => marks.init(), load, mark, items: () => items };
+  return { init: () => { bar.init(); marks.init(); }, load, mark, items: () => items };
 }
+
+// What a Video is called where it has no title: its first shot's words.
+const videoName = (v) => v.title || v.clips?.[0]?.prompt || '';
+// Whether any of it is made: an unmade Video is a plan.
+const generated = (v) => (v.clips ?? []).some((c) => c.rendered !== false);
 
 // A Video's tile: its first shot with a picture, else a card of its words,
 // marked while none of it is generated.
@@ -1823,11 +1869,11 @@ function videoTile(v) {
 
 const grids = [
   clipGrid({
-    list: '/videos', del: '/videos/delete', grid: 'vgrid', mode: 'vmode', delBtn: 'vdelete', all: 'vdeleteall',
+    list: '/videos', del: '/videos/delete', grid: 'vgrid', bar: 'vbar', mode: 'vmode', delBtn: 'vdelete', all: 'vdeleteall',
     empty: 'No videos yet — write a shot and generate it.',
   }),
   clipGrid({
-    list: '/favorite-clips', del: '/favorite-clips/delete', grid: 'vfgrid', mode: 'vfmode', delBtn: 'vfdelete',
+    list: '/favorite-clips', del: '/favorite-clips/delete', grid: 'vfgrid', bar: 'vfbar', mode: 'vfmode', delBtn: 'vfdelete',
     empty: 'No favorites yet — star a video to keep it.',
   }),
 ];

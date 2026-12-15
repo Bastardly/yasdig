@@ -546,7 +546,9 @@ Enhance puts those words into every part the character talks in, so each part vo
 them alike — on MiniMax H3 the recording is followed instead, when there is one. A film
 the Assistant writes gives each character who talks the same words, in the Cast panel's
 card. They live in `user/cast/`, one folder each, which nothing sweeps: *Close
-server*'s clear never reaches them, so there is no Favorites shelf here.
+server*'s clear never reaches them, so there is no Favorites shelf here. The tab lists
+them by name; the search row under the kind buttons finds one by its name, look or how
+they speak, and sorts by name, newest or oldest.
 
 **New cast…** opens the cast editor. Give it a name and write the look starting with
 that name — *"Elias is a weathered cowboy in his late 40s, with a lean but strong
@@ -1058,7 +1060,9 @@ tab's way: click once to open it, again to open the video dialog; *Click to dele
 marks videos for *Delete N selected*, and *Delete all unstarred* clears the shelf. The
 **star** on a tile moves a video to `user/favorite_clips/`, where Delete all and Close
 server's clear never reach it; it stays in Current and shows on **Favorites** too.
-Nothing goes to Outputs on its own.
+Nothing goes to Outputs on its own. Both panels have the work items' search row: by
+title, a shot's words or the model, filtered by model or by whether anything is
+generated yet, sorted newest, oldest or by title.
 
 ### The video dialog
 

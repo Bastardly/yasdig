@@ -48,7 +48,8 @@ its own mode radios, marks and Delete; *Delete all* is Current's only.
   is "Delete N shown", and a narrow prunes marks to what is shown. On Outputs the
   shown list is also the ←/→ cursor. **Only the sort persists** (localStorage
   `yasdig.sort.<key>`, asked for); search and filters reset on load. No sort may
-  read `favorite` (a star must not move a tile).
+  read `favorite` (a star must not move a tile). The Video tab's `clipGrid` (`video.js`) is
+  the same shape: `shown` for the grid and deletes, `items` whole for `loadClips`' drafts.
 
 `gridmark.js` holds the actions table (`value`, `button`, `mark`, `label`, `route`
 thunk, `key`, optional `all`), today delete alone, with one shared marked `Set`.
