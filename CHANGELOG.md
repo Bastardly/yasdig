@@ -3,6 +3,38 @@
 What changed in each release of yasdig. Each release's executables are on the
 [Releases page](https://github.com/Bastardly/yasdig/releases).
 
+## 0.17.0 — 2026-12-15
+
+### Added
+
+- **Search, filter and sort above your pictures**: the work items' Current and
+  Favorites, and the Outputs tab, have a search row. It matches the prompt, the model
+  and the seed. You can filter by model, by who made it (you or the Assistant), and on
+  Outputs by pictures, clips or sounds. Sort by date, model, size or shape. While a
+  search is on, **Delete all** becomes **Delete N shown** and deletes only what you can
+  see. On Outputs, ← / → step through only what is shown. The sort you pick is
+  remembered; the search and filters start empty on each visit.
+- **The Video tab's Current and Favorites** have the same row: search by title, a
+  shot's words or the model, filter by model or by whether anything is generated yet,
+  sort by date or title.
+- **The Cast tab** has a search row too, by name, look or how they speak. It sorts by
+  name by default, or by newest or oldest.
+- **Chats…** in the Assistant panel lists every chat on that tab with its newest
+  picture. Find one by anything said in it, and delete many at once: *Click to delete*,
+  **Delete all unstarred**, or **Delete N shown** under a search. Starred chats are
+  kept.
+- **The Models tab**: each Installed panel has a search row (name, what it is, family)
+  and sorts by name, size or newest. **Find a model** above the rail narrows the
+  families to download, and **Fits this GPU** keeps only those that fit your card.
+
+### Changed
+
+- **The LoRA picker lists only the LoRAs that fit the model.** The rest are hidden
+  rather than greyed out, and a last line counts them and points to Models ›
+  Installed. The list is sorted by name.
+- **Model lists sort by the name you see**, ignoring case. Installed used to sort by
+  the file's path under the models folder, which looked random.
+
 ## 0.16.0 — 2026-12-10
 
 ### Added
