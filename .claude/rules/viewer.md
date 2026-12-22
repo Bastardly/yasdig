@@ -1,6 +1,7 @@
 ---
 paths:
   - "web/js/viewer.js"
+  - "web/js/viewer.test.js"
   - "web/js/redraw.js"
   - "web/js/refs.js"
   - "web/js/mirror.js"
@@ -153,6 +154,9 @@ live entry for the item (on screen or pinned by a pass), else copies the folder 
 (`reopen_edits`); a folder it can't read opens the original. Moves and goes with the
 item (`Store::favorite`/`delete`), so Delete all and Close server's clear reach it.
 
+- **Recovery opens preserve the old folder.** Keep `Pending::edits_protected`
+  through passes and history jumps. The UI warns that Save to output is needed
+  while `Retained::persist` skips this entry.
 - **Folder names carry a per-run prefix** (`edits::name_for`): scratch names repeat
   across runs (job ids restart at 0) and a file already in the folder is never
   rewritten. Saving writes files, then the record via rename, then drops stale files.
@@ -266,7 +270,7 @@ Label above the track; the Adjust panel holds a fold per `FILTERS` `group`
   the area's. Masks are pixels: `crop` crops them, anything else resizes on read.
   Scratch-owned (`remove_files`; a replaced mask is deleted). `/brush` has the upload
   body limit; its answer lands like a slider's (`setResultImage`, never re-centres),
-  serialized on `brushChain`, which `stepRequest` also waits for. **Five things own
+  serialized with slider requests by `enqueueEdit`. **Five things own
   the pointer and exclude each other**: the Text panel (a drag moves the text), the
   Refine panel's mask, the Crop fold's box (only in an open Scale panel), the Selection
   panel's area box, the Brushes panel. With none, a left drag pans (`pans` asks
@@ -278,7 +282,7 @@ Label above the track; the Adjust panel holds a fold per `FILTERS` `group`
   step, so **`advance` drops it** (Apply bakes first); a jump keeps it, and standing on
   `from` restores nothing. Another-size step is Lanczos-scaled.
 - **Crop, Scale down, Apply, Text and History jumps go through `stepRequest`** (one at a
-  time, after `settlePost` lets a pending `/adjust` land) and answer through the
+  time, after `settleEdits` drains sliders and brushes) and answer through the
   pane's handler (`onViewerResult`: `render` on Image, the Outputs viewer's own). All
   are locked while a pass runs (`passRunning`). Ctrl+Z steps through `stepTo`.
 - **One History list** (`#lbhistory`), with Compare (redraw.js) above it.

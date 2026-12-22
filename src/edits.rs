@@ -124,7 +124,14 @@ pub fn load(dir: &Path) -> Result<Option<Record>> {
     let path = dir.join(RECORD);
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A missing record with steps still beside it can be an
+            // interrupted save. The first new edit would sweep those files.
+            if dir.try_exists()? && std::fs::read_dir(dir)?.next().is_some() {
+                bail!("{} is missing but its edits folder isn't empty", path.display());
+            }
+            return Ok(None);
+        }
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
     let r: Record = serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
@@ -206,6 +213,8 @@ mod tests {
     fn a_missing_or_broken_record_is_told_apart() {
         let dir = tmp("load");
         assert!(load(&dir).unwrap().is_none());
+        std::fs::write(dir.join("step.png"), b"keep").unwrap();
+        assert!(load(&dir).is_err());
         std::fs::write(dir.join(RECORD), b"{ not json").unwrap();
         assert!(load(&dir).is_err());
         let rec = Record {

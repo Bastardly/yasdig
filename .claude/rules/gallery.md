@@ -28,6 +28,9 @@ nothing sweeps it.
 - **Un-star is `/favorites/remove` (moves back); `/favorites/delete` deletes.**
 - **An id on both shelves** (kept by the copying build) lists once, as the
   favourite. `copy_picture` keeps mtime (the output gallery sorts by it).
+  Check all companions including `.edits/` on retry, even if the PNG exists.
+  `SHELVES` serializes moves with edit persistence. Release it before taking
+  the retained-image lock.
 - **Reopening a favourite is copy-in/copy-out** (`Display::open_in` takes a `Shelf`).
 - **`list`/`list_outputs` stay one directory**; only the routes' listings merge.
 
@@ -62,7 +65,8 @@ thunk, `key`, optional `all`), today delete alone, with one shared marked `Set`.
 gallery holds, so `Store::find_output` searches both and `output_source`,
 `open_output`, `load_output` and the thumbnail read through it.
 
-- **`free_stem` must keep checking both.**
+- **`free_stem` must keep checking both.** Reserve the name with `write_new`
+  under `GALLERIES` and keep that lock until the sidecar is written.
 - **`delete_output` takes a `Gallery`** and touches only it.
 
 ## The Outputs tab
@@ -96,7 +100,11 @@ and leaves the sidecar; the page cache-busts the tile (`edited` in `outputs.js`)
 - **`outputGrid` is the one tile** (`height`, `empty`, `onPick`, optional `star`); height must match
   `.wigrid`.
 - **Arrow keys yield to a focused range input**; listener on `document`.
-- **Opens coalesce like a slider drag**; `cancelPost` bumps the epoch `runPost` checks.
+- **Opens coalesce like a slider drag.** `cancelPost` replaces the edit queue
+  so replies for the previous picture cannot land on the next one.
+- **Save the revision returned by `settleEdits`.** Store that same `edit_key`
+  as the saved state on success. A later stroke may already be on screen.
+  History depth and brush amounts alone cannot identify the pixels.
 
 ## Settings in the PNG
 

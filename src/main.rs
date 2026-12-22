@@ -105,8 +105,8 @@
 //!   POST /agent/send  -> queue a turn ({job}); the reply arrives in the chat
 //!   POST /agent/undo|stop   (all of these: `agent::routes`)
 //!   GET  /outputs/{stem}/thumb.png   generated on first request
-//!   POST /save-output      -> {image_id} keep the image on screen
-//!   POST /outputs/overwrite -> {image_id} save it over the output it was opened from
+//!   POST /save-output      -> {image_id, edit_key?} keep the image on screen
+//!   POST /outputs/overwrite -> {image_id, edit_key?} save it over the output it was opened from
 //!   POST /png-settings -> raw PNG bytes; the settings it carries ({source, notes, item|params})
 //!   GET  /progress    -> what the worker is rendering right now, step by step
 //!   GET  /preview/{n}.png  the live preview of the run in flight; `n` is
@@ -227,10 +227,10 @@ enum JobKind {
     OpenOutput { stem: String, fallback: Option<String> },
     /// Copy the image on screen into `work/output/`. No GPU, but the only copy
     /// of which file that is lives in the retained images.
-    SaveOutput(u64),
+    SaveOutput { id: u64, edit_key: Option<String> },
     /// Write the image on screen back over the saved file it was opened from
     /// (`Display::overwrite_output`) — the Outputs viewer's *Save changes*.
-    OverwriteOutput(u64),
+    OverwriteOutput { id: u64, edit_key: Option<String> },
     /// The image on screen as a file for the browser to save
     /// (`Display::download`): `display` with its settings, answered as base64.
     DownloadImage(u64),
@@ -617,8 +617,12 @@ fn run(args: &[String]) -> Result<()> {
                     JobKind::OpenOutput { stem, fallback } => {
                         display.open_output(&stem, fallback.as_deref()).map(|r| result_json(&r))
                     }
-                    JobKind::SaveOutput(id) => display.save_output(id).map(|p| saved_json(&p)),
-                    JobKind::OverwriteOutput(id) => display.overwrite_output(id).map(|p| saved_json(&p)),
+                    JobKind::SaveOutput { id, edit_key } => {
+                        display.save_output(id, edit_key.as_deref()).map(|p| saved_json(&p))
+                    }
+                    JobKind::OverwriteOutput { id, edit_key } => {
+                        display.overwrite_output(id, edit_key.as_deref()).map(|p| saved_json(&p))
+                    }
                     JobKind::DownloadImage(id) => display.download(id).map(|(png, name)| {
                         serde_json::json!({
                             "image_base64": base64::engine::general_purpose::STANDARD.encode(&png),
@@ -811,7 +815,7 @@ fn run_image(
             latest(queue, &r);
         }
         if plan.after.save {
-            saver.save_output(id)?;
+            saver.save_output(id, None)?;
         }
         Ok(())
     })();
@@ -2733,9 +2737,7 @@ fn handle_delete_workitems(
 /// that one deletes the files, this one puts them back where `Delete all` can
 /// reach them.
 ///
-/// Failures are logged and skipped, exactly as the delete loop does: an id the
-/// grid has that the disk hasn't means the page's copy is stale, and taking the
-/// whole request down over it would lose the ones that did work.
+/// Try every item and report partial moves so the page can explain a failed star.
 fn handle_favorite(
     conn: &mut http::Connection,
     cfg: &Config,
@@ -2751,19 +2753,27 @@ fn handle_favorite(
         return Ok(());
     };
     let store = store(cfg);
-    let mut favorited = 0usize;
-    for id in &dto.ids {
-        let moved = if keep { store.favorite(id) } else { store.unfavorite(id) };
-        match moved {
-            Ok(()) => favorited += 1,
-            Err(e) => eprintln!("[yasdig] {e:#}"),
+    move_favorites(conn, &dto.ids, |id| {
+        if keep { store.favorite(id) } else { store.unfavorite(id) }
+    })
+}
+
+fn move_favorites(
+    conn: &mut http::Connection,
+    ids: &[String],
+    move_one: impl Fn(&str) -> Result<()>,
+) -> Result<()> {
+    let mut failed = Vec::new();
+    for id in ids {
+        if let Err(e) = move_one(id) {
+            failed.push(format!("{id}: {e:#}"));
         }
     }
-    conn.respond(
-        200,
-        "application/json",
-        format!("{{\"favorited\":{favorited}}}").as_bytes(),
-    )
+    let mut body = serde_json::json!({ "favorited": ids.len() - failed.len() });
+    if !failed.is_empty() {
+        body["error"] = failed.join("; ").into();
+    }
+    conn.respond(if failed.is_empty() { 200 } else { 409 }, "application/json", body.to_string().as_bytes())
 }
 
 /// Remove saved images. The filesystem half of the Outputs tab, and so answered
@@ -2805,8 +2815,7 @@ fn handle_delete_outputs(
 }
 
 /// Star or un-star saved images: [`handle_favorite`] for the Outputs tab, and
-/// the same shape for the same reasons — a list, answered here, a failure
-/// logged and skipped.
+/// with the same per-item error reporting.
 fn handle_favorite_outputs(
     conn: &mut http::Connection,
     cfg: &Config,
@@ -2822,19 +2831,9 @@ fn handle_favorite_outputs(
         return Ok(());
     };
     let store = store(cfg);
-    let mut favorited = 0usize;
-    for stem in &dto.stems {
-        let moved = if keep { store.favorite_output(stem) } else { store.unfavorite_output(stem) };
-        match moved {
-            Ok(()) => favorited += 1,
-            Err(e) => eprintln!("[yasdig] {e:#}"),
-        }
-    }
-    conn.respond(
-        200,
-        "application/json",
-        format!("{{\"favorited\":{favorited}}}").as_bytes(),
-    )
+    move_favorites(conn, &dto.stems, |stem| {
+        if keep { store.favorite_output(stem) } else { store.unfavorite_output(stem) }
+    })
 }
 
 /// `/favorite-clips/add|remove {ids}`: star or un-star clips, each a move
@@ -2875,14 +2874,15 @@ fn handle_save_output(
     #[derive(serde::Deserialize)]
     struct Dto {
         image_id: u64,
+        edit_key: Option<String>,
     }
 
     match parse_json::<Dto>(conn, body)? {
         Some(dto) => {
             let kind = if overwrite {
-                JobKind::OverwriteOutput(dto.image_id)
+                JobKind::OverwriteOutput { id: dto.image_id, edit_key: dto.edit_key }
             } else {
-                JobKind::SaveOutput(dto.image_id)
+                JobKind::SaveOutput { id: dto.image_id, edit_key: dto.edit_key }
             };
             submit(conn, &lanes.display, kind, 400)
         }
@@ -4151,7 +4151,7 @@ fn result_json(res: &GenResult) -> String {
     format!(
         "{{\"image_base64\":\"{}\",\"width\":{},\"height\":{},\"seed\":{},\"refine_passes\":{},\
          \"hires_passes\":{},\"step\":{},\"history\":{},\"at\":{},\"image_id\":{},\"work_id\":{},\"can_hires\":{},\"model\":{},\"can_edit\":{},\
-         \"filters\":{},\"filters_start\":{},\"area\":{},\"brushes\":{},\"restore_from\":{},\"prompt\":{},\
+         \"filters\":{},\"filters_start\":{},\"area\":{},\"brushes\":{},\"restore_from\":{},\"edit_key\":{},\"edits_protected\":{},\"prompt\":{},\
          \"timings\":{{\"gen_ms\":{},\"upscale_ms\":{},\"fsr_ms\":{},\"refine_ms\":{},\"hires_ms\":{},\"redraw_ms\":{},\"cache_skipped\":{},\"cache_steps\":{},\"weights\":{},\"load_ms\":{},\"stages\":{},\"lora_note\":{}}}}}",
         b64,
         res.width,
@@ -4177,6 +4177,8 @@ fn result_json(res: &GenResult) -> String {
         area,
         brushes,
         restore_from,
+        json_str(&res.edit_key),
+        res.edits_protected,
         // What was actually conditioned, so the page can show a `{variable}`
         // prompt's roll under the image.
         json_str(&res.prompt),
@@ -5082,6 +5084,31 @@ fn json_str(s: &str) -> String {
 mod tests {
     use super::{band_amplitudes, check_bands, grating, BandRow, DEPTH, DETAIL, GRIT};
     use super::{clip_frame, history_path, workitems, EscalateDto, ExtendDto, HiresDto, RedrawDto};
+
+    #[test]
+    fn a_failed_star_reports_the_item_and_still_moves_the_rest() {
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut conn = crate::http::Connection::new(listener.accept().unwrap().0).unwrap();
+        let ids = ["first".into(), "blocked".into(), "last".into()];
+        super::move_favorites(&mut conn, &ids, |id| {
+            if id == "blocked" {
+                anyhow::bail!("files differ");
+            }
+            Ok(())
+        }).unwrap();
+        drop(conn);
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).unwrap();
+        let (headers, body) = reply.split_once("\r\n\r\n").unwrap();
+        assert!(headers.contains("409 Conflict"));
+        let json: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(json["favorited"], 2);
+        assert_eq!(json["error"], "blocked: files differ");
+    }
 
     /// A failed job's body carries `oom` exactly when the failure was the typed
     /// out-of-memory, wrapped in context or not — and nothing for any other.

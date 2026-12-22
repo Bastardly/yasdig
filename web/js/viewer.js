@@ -143,12 +143,11 @@ export const claimLeft = (fn) => { leftTaken = fn; };
 
 const globalFilters = () => (target === 'all' ? readSliders() : parked);
 
-// The edit on screen in one string: both looks, the brushes and where in
-// History it stands. The Outputs viewer keeps the one it last opened or saved,
-// to ask before an unsaved edit is closed or stepped away from.
-export const lookKey = () => JSON.stringify([
-  globalFilters(), areaState(), shown?.brushes ?? {}, shown?.at, shown?.history?.length,
-]);
+// The server identifies the actual raw and masks, even for two branches of
+// the same length or a second stroke at the same amount. Until every edit
+// lands, leaving must still ask even if the last reply was the saved one.
+export const lookKey = () => stepping || edits.pending || edits.errors.size || postTimer !== null || amountTimer !== null
+  ? null : shown?.edit_key;
 // Asked before the viewer closes by × or Escape; any `false` keeps it open.
 const closeGuards = [];
 export const guardClose = (fn) => { closeGuards.push(fn); };
@@ -177,12 +176,16 @@ function setTarget(t) {
 export function setLook(data) {
   // A different picture: the page's masks were of the last one.
   if (shown && data.image_id !== shown.image_id) paint?.reset();
+  cancelPost();
   shown = data;
+  $('lbrecovery').textContent = data.edits_protected
+    ? 'Could not open the saved edits. The original is open and its history is protected. Use Save to output to keep new changes.'
+    : '';
   postStart = data.filters_start ?? data.filters;
   target = 'all';
   $('lbtargetall').classList.add('active');
   $('lbtargetarea').classList.remove('active');
-  area = data.area ?? null;
+  area = data.area ? structuredClone(data.area) : null;
   writeSliders(data.filters);
   syncArea();
   syncBrushes();
@@ -349,53 +352,58 @@ let paint = null;
 let brushTool = 'dodge';
 // The tools whose strokes the server holds, and their amounts.
 const strokes = () => shown?.brushes ?? {};
-// One `/brush` at a time, in order; a stroke already queued for a tool reads
-// that tool's mask when it goes, so a burst of strokes is one request.
-let brushChain = Promise.resolve();
-const strokeQueued = new Set();
+// Read the canvas when the queued stroke runs, so a burst for one tool
+// collapses into its latest mask.
 let amountTimer = null;
-
+let pendingAmount = null;
 const amountFor = (t) => (t === brushTool ? Number($('lbbamount').value) : strokes()[t] ?? 0.5);
 
-function brushSend(make) {
-  brushChain = brushChain.then(async () => {
-    if (S.imageId === null) return;
-    const epoch = postEpoch;
-    try {
-      await settlePost();
-      const t0 = performance.now();
-      const data = await post('/brush', { image_id: S.imageId, ...make() });
-      if (epoch !== postEpoch) return;
-      setResultImage(`data:image/png;base64,${data.image_base64}`);
-      shown = { ...shown, brushes: data.brushes, restore_from: data.restore_from };
-      $('postms').textContent =
-        `${Math.round(performance.now() - t0)} ms · gpu ${data.timings.fsr_ms} ms`;
-      $('lberr').textContent = '';
-      viewerSummaries();
-    } catch (e) {
-      // A pass landed first: its result is on its way, and these strokes go
-      // with the picture they were painted on.
-      if (epoch !== postEpoch || e.status === 409) return;
-      $('lberr').textContent = String(e.message || e);
-    }
-  });
+function flushAmount() {
+  if (!pendingAmount) return;
+  clearTimeout(amountTimer);
+  amountTimer = null;
+  const change = pendingAmount;
+  pendingAmount = null;
+  brushAmount(change);
+}
+
+// A change of amount cannot repair a failed mask upload. A whole mask
+// (including a clear) replaces both the mask and its amount.
+function brushAmount(change) {
+  flushPost();
+  enqueueEdit(change.tool + '-amount', '/brush', () => change);
+}
+
+export function sendMask(tool, make) {
+  flushPost();
+  edits.masks.set(tool, make);
+  enqueueEdit(tool, '/brush', make);
 }
 
 function queueStroke(t) {
-  if (strokeQueued.has(t)) return;
-  strokeQueued.add(t);
-  brushSend(() => {
-    strokeQueued.delete(t);
+  if (edits.strokes.has(t)) return;
+  const make = () => {
+    if (edits.strokes.get(t) === make) edits.strokes.delete(t);
     return { tool: t, amount: amountFor(t), mask: paint.dataUrl(t), ...fromFor(t) };
-  });
+  };
+  edits.strokes.set(t, make);
+  sendMask(t, make);
 }
 
 function clearTool(t) {
   paint.clear(t);
-  if (t in strokes()) brushSend(() => ({ tool: t, mask: null }));
+  if (pendingAmount?.tool === t) {
+    clearTimeout(amountTimer);
+    amountTimer = pendingAmount = null;
+  }
+  edits.strokes.delete(t);
+  if (t in strokes() || edits.masks.has(t)) {
+    sendMask(t, () => ({ tool: t, mask: null }));
+  }
 }
 
 function chooseTool(t) {
+  flushAmount();
   brushTool = t;
   paint.setTool(t);
   for (const b of document.querySelectorAll('.lbtools [data-tool]')) {
@@ -591,10 +599,9 @@ export async function stepRequest(route, body) {
   syncCrop();
   $('lberr').textContent = '';
   try {
-    await settlePost();
-    // And any stroke still on its way: an Apply must bake what was painted.
-    await brushChain;
-    const data = await post(route, { image_id: S.imageId, ...body });
+    const { image_id } = await settleEdits();
+    const data = await post(route, { image_id, ...body });
+    if (image_id !== S.imageId) return false;
     deliver(data);
     return true;
   } catch (e) {
@@ -739,8 +746,6 @@ export function stepTo(index) {
 // Post-process is the free rung of the ladder: no diffusion, just the display
 // filters re-run on the image the server already has. That's cheap enough to
 // drive from the slider itself rather than from a button.
-let postBusy = false;   // a request is in flight
-let postAgain = false;  // ...and the slider moved while it was
 let postTimer = null;
 // Where Reset goes: the model's sharpness and clarity with the grade at neutral,
 // as the server reports it (`filters_start`). Not all zeros — resetting a fresh
@@ -748,20 +753,96 @@ let postTimer = null;
 // filters currently applied either, since after a Refine those carry the grade
 // from the previous edit.
 let postStart = {};
-// Bumped by `cancelPost`, and compared across `runPost`'s await. A re-filter of
-// the image you just navigated away from is already in flight by the time the
-// next one is asked for, and it would otherwise land on top of the new picture —
-// which reads as the arrow key having done nothing.
-let postEpoch = 0;
 
-// Debounce, then *coalesce*: while a request is out, later moves collapse into
-// one follow-up with the latest values. The display worker is serialized, so a
-// queue of drag positions would play back as a visible lag after letting go.
+// One chain per picture. Slider and brush replies both carry the entire
+// display, so issue them in order. Never let a queued stroke change targets.
+function newEdits() {
+  return { tail: Promise.resolve(), pending: 0, errors: new Map(), strokes: new Map(), masks: new Map(), slider: false };
+}
+let edits = newEdits();
+
+function enqueueEdit(key, route, make) {
+  const q = edits, id = S.imageId;
+  if (id === null) return;
+  q.pending++;
+  q.tail = q.tail.then(async () => {
+    const current = () => q === edits && id === S.imageId;
+    try {
+      if (!current()) return;
+      const t0 = performance.now();
+      const data = await post(route, { image_id: id, ...make() });
+      if (!current()) return;
+      // Image.render keeps this same result to restore after a tab switch.
+      // Keep its pixels and revision together. Its render timings stay put.
+      Object.assign(shown, {
+        image_base64: data.image_base64, edit_key: data.edit_key,
+        filters: data.filters, area: data.area, brushes: data.brushes, restore_from: data.restore_from,
+      });
+      setResultImage(`data:image/png;base64,${data.image_base64}`);
+      $('postms').textContent =
+        `${Math.round(performance.now() - t0)} ms · gpu ${data.timings.fsr_ms} ms`;
+      q.errors.delete(key);
+      if (q.masks.get(key) === make) {
+        q.masks.delete(key);
+        q.errors.delete(key + '-amount');
+      }
+      $('lberr').textContent = q.errors.values().next().value ?? '';
+      if (route === '/brush') viewerSummaries();
+    } catch (e) {
+      if (!current()) return;
+      // A newer pass will supply its own look. Until then a 409 must
+      // prevent Save just like any other failed adjustment.
+      const msg = String(e.message || e);
+      q.errors.set(key, msg);
+      if (e.status !== 409) $('lberr').textContent = msg;
+      if (route === '/adjust' && e.status === 400) escErr(msg);
+    } finally {
+      q.pending--;
+    }
+  });
+}
+
 export function schedulePost() {
   syncPostLabels();
   if (S.imageId === null) return;
   clearTimeout(postTimer);
-  postTimer = setTimeout(runPost, 120);
+  postTimer = setTimeout(flushPost, 120);
+}
+
+function flushPost() {
+  if (postTimer === null) return;
+  clearTimeout(postTimer);
+  postTimer = null;
+  if (edits.slider) return;
+  edits.slider = true;
+  enqueueEdit('sliders', '/adjust', () => {
+    edits.slider = false;
+    return { ...globalFilters(), area: areaState() };
+  });
+}
+
+// More input may arrive during the wait. Flush the last debounce too, then
+// capture the exact revision the server must still hold to accept a save.
+export async function settleEdits() {
+  const q = edits, id = S.imageId;
+  do {
+    if (q !== edits || id === null || id !== S.imageId || id !== shown?.image_id) {
+      throw new Error('The picture changed. Try again on the current picture.');
+    }
+    flushPost();
+    flushAmount();
+    await q.tail;
+  } while (q.pending || postTimer !== null || amountTimer !== null);
+  if (q !== edits || id !== S.imageId) throw new Error('The picture changed. Try again.');
+  if (q.errors.size) throw new Error('An edit failed. Retry it first. ' + q.errors.values().next().value);
+  return { image_id: id, edit_key: shown.edit_key };
+}
+
+export function cancelPost() {
+  clearTimeout(postTimer);
+  clearTimeout(amountTimer);
+  postTimer = amountTimer = pendingAmount = null;
+  edits = newEdits();
 }
 
 // The picture as shown, as a file: the server's bytes (`Display::download`,
@@ -774,9 +855,8 @@ async function download() {
   b.textContent = 'Preparing…';
   $('lberr').textContent = '';
   try {
-    await settlePost();
-    await brushChain;
-    const data = await post('/download-image', { image_id: S.imageId });
+    const { image_id } = await settleEdits();
+    const data = await post('/download-image', { image_id });
     const bytes = Uint8Array.from(atob(data.image_base64), (c) => c.charCodeAt(0));
     const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
     const a = document.createElement('a');
@@ -794,72 +874,6 @@ async function download() {
     b.disabled = false;
     b.textContent = 'Download';
   }
-}
-
-// Let a debounced or in-flight re-filter land before a step is taken from
-// the picture (Apply, Crop, a History jump), so the step is of what is shown.
-async function settlePost() {
-  if (postTimer !== null) {
-    clearTimeout(postTimer);
-    await runPost();
-  }
-  while (postBusy) await new Promise((r) => { setTimeout(r, 30); });
-}
-
-async function runPost() {
-  postTimer = null;
-  // The sliders stay live while a pass runs: they are on the display lane, and
-  // if a refine replaces the image mid-drag the server refuses the drag rather
-  // than writing it over the new one (`Retained::update`).
-  if (S.imageId === null) return;
-  if (postBusy) { postAgain = true; return; }
-  postBusy = true;
-  try {
-    const t0 = performance.now();
-    // Every knob, every time. The route takes a patch and would accept just the
-    // one that moved, but the panel is the state of the image and sending it
-    // whole is what makes a coalesced drag — where two sliders moved and only
-    // the last request survives — land both of them.
-    const epoch = postEpoch;
-    const data = await post('/adjust', {
-      image_id: S.imageId,
-      ...globalFilters(),
-      // Always sent, `null` included: the panel is the whole state, and `null`
-      // is how the server hears that the area was removed.
-      area: areaState(),
-    });
-    // The image this was filtering is no longer the one on screen.
-    if (epoch !== postEpoch) return;
-    setResultImage(`data:image/png;base64,${data.image_base64}`);
-    $('postms').textContent =
-      `${Math.round(performance.now() - t0)} ms · gpu ${data.timings.fsr_ms} ms`;
-    $('lberr').textContent = '';
-  } catch (e) {
-    // The image changed under the request: nothing to report about it.
-    if (epoch !== postEpoch) return;
-    // 409: a Refine or Hi-res landed while this drag was in flight. The image
-    // is still live — newer, under the same id — and its result is on its way
-    // in; nulling the id here used to leave Refine, Hi-res and Save dead.
-    if (e.status === 409) return;
-    // Into the panel, because that is what is on screen while a slider is being
-    // dragged. A 400 means the retained entry is gone, which outlives the dialog
-    // — so that one is also reported on the page behind it.
-    $('lberr').textContent = String(e.message || e);
-    if (e.status === 400) { S.imageId = null; escErr(String(e.message || e)); }
-  } finally {
-    postBusy = false;
-    if (postAgain) { postAgain = false; runPost(); }
-  }
-}
-
-
-// Drop a debounced re-filter and disown one already in flight. Called when the
-// image under the sliders is being replaced by a different one — the Outputs
-// tab's arrow keys — rather than re-filtered.
-export function cancelPost() {
-  clearTimeout(postTimer);
-  postAgain = false;
-  postEpoch++;
 }
 
 // The viewer can already be open when render() runs — a modal dialog stops
@@ -1156,13 +1170,16 @@ export function initViewer() {
   $('lbbamount').addEventListener('input', () => {
     $('lbbamountval').textContent = Number($('lbbamount').value).toFixed(2);
     const t = brushTool;
-    if (!(t in strokes())) return;
+    if (!(t in strokes()) && !edits.masks.has(t)) return;
     clearTimeout(amountTimer);
-    amountTimer = setTimeout(() => brushSend(() => ({ tool: t, amount: amountFor(t) })), 120);
+    pendingAmount = { tool: t, amount: amountFor(t) };
+    amountTimer = setTimeout(flushAmount, 120);
   });
   // Re-pointing Restore moves the strokes already painted to the new step.
   $('lbbfrom').addEventListener('change', () => {
-    if ('restore' in strokes()) brushSend(() => ({ tool: 'restore', amount: amountFor('restore'), ...fromFor('restore') }));
+    if ('restore' in strokes() || edits.masks.has('restore')) {
+      brushAmount({ tool: 'restore', amount: amountFor('restore'), ...fromFor('restore') });
+    }
   });
   $('lbbclear').addEventListener('click', () => clearTool(brushTool));
   $('lbbclearall').addEventListener('click', () => {

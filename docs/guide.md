@@ -723,6 +723,10 @@ moved with it when starred, deleted with it). The painted Refine area and the Ed
 Extend and Text boxes are not kept. Compare shows an
 earlier step of another shape (before an Extend) whole inside the frame.
 
+If Yasdig can't read a work item's saved edits, it opens the original and shows
+a warning. The old history stays untouched and automatic saving pauses for
+that item. Use **Save to output** before leaving to keep a copy of any new work.
+
 For a batch, *Run after each image* in the Hi-res pass and Refine pass panels runs them on every image
 with the prompts from the Hi-res pass and Refine pass panels; a `{variable}` in them
 rolls per image.

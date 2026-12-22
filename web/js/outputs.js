@@ -1,7 +1,7 @@
 import { $, esc, getJSON, post } from './dom.js';
-import { S, escErr } from './state.js';
+import { S } from './state.js';
 import { setBusy, setIdle, onIdle } from './busy.js';
-import { cancelPost, guardClose, lookKey, onPassResult, onViewerResult, setLook, showFullSize, setViewerImage } from './viewer.js';
+import { cancelPost, guardClose, lookKey, onPassResult, onViewerResult, setLook, settleEdits, showFullSize, setViewerImage } from './viewer.js';
 import { gridMarks, star, wireStars } from './gridmark.js';
 import { listBar, modelFilter, pictureSorts } from './listtools.js';
 import { passRunning } from './jobs.js';
@@ -14,12 +14,8 @@ import { playSound } from './sounds.js';
 // to start *from*; this one is for looking at what is already finished, and for
 // grading it.
 //
-// The tab is deliberately the grid and nothing else: click a tile and the viewer
-// opens on it, arrow keys step through the gallery with the dialog left up. It
-// offers no Refine and no Hi-res, and that is the point rather than an omission —
-// a saved output is `display`, with its grade and its RCAS already in the pixels,
-// so a diffusion over one is exactly what invariant 1 exists to prevent. See
-// `Engine::open_output`, which says the same thing from the other end.
+// A saved picture is opened in its own display slot. All edits stay in
+// scratch until the viewer saves over that output or makes a new one.
 
 // ---- Shared: the output grid ------------------------------------------------
 
@@ -129,7 +125,7 @@ function narrow(open) {
 // -1 when nothing has been opened yet.
 let index = -1;
 // An open is a job on the serialized display worker, so a held arrow key has to coalesce
-// the way a slider drag does (see runPost): while one is in flight the latest
+// the way a slider drag does (see flushPost): while one is in flight the latest
 // target is remembered and fired once, rather than eight of them queueing up and
 // then playing back as a slideshow after the key is released.
 let opening = false;
@@ -323,9 +319,11 @@ let shownSize = '';
 // The edit as it was when the picture opened or was last saved (`lookKey`);
 // `null` while one is opening, which asks nothing.
 let savedKey = null;
+let saving = false;
 // Whether leaving this picture may go ahead: at once when its edit is saved,
 // else on the user's word. Closing and ←/→ leave it.
 function mayLeave() {
+  if (S.pane === 'outputs' && saving) return false;
   if (S.pane !== 'outputs' || S.imageId === null || savedKey === null || lookKey() === savedKey) return true;
   return confirm('This picture has changes that are not saved. Leave without saving them?\n\n'
     + 'Cancel, then Save changes or Save as new output, to keep them.');
@@ -344,51 +342,37 @@ function step(d) {
   if (i !== index && !passRunning() && mayLeave()) openAt(i);
 }
 
-// Keep the edit as a new file beside the original. `free_stem` suffixes the
-// name, so this never touches the picture it was opened from — that is
-// Save changes' job, below.
-async function saveEdit() {
-  if (S.imageId === null) return;
-  setBusy('lbsave', 'Saving…');
+// Both saves must wait for the same display state. A later stroke while
+// the request is in flight belongs to the next save and must still warn.
+async function saveEdit(overwrite) {
+  if (opening || saving || S.imageId === null) return;
+  const stem = outputs[index]?.stem;
+  const button = overwrite ? 'lbsavechanges' : 'lbsave';
+  saving = true;
+  setBusy(button, 'Saving…');
+  syncSaveButtons();
   $('lberr').textContent = '';
   try {
-    const key = lookKey();
-    const data = await post('/save-output', { image_id: S.imageId });
-    savedKey = key;
-    $('lbsaved').textContent = `saved → ${data.path}`;
-    // The edit is now a tile of its own, at the head of the grid. `loadOutputs`
-    // keeps the image being edited open across the refresh.
-    await loadOutputs();
+    const snapshot = await settleEdits();
+    const data = await post(overwrite ? '/outputs/overwrite' : '/save-output', snapshot);
+    if (overwrite && stem) edited.set(stem, Date.now());
+    if (snapshot.image_id !== S.imageId) return;
+    savedKey = snapshot.edit_key;
+    $('lbsaved').textContent = overwrite
+      ? `saved over ${stem} — Reset and save again to undo, until you move on`
+      : `saved → ${data.path}`;
   } catch (e) {
-    escErr(String(e.message || e));
     $('lberr').textContent = String(e.message || e);
+    return;
   } finally {
-    setIdle('lbsave');
+    saving = false;
+    setIdle(button);
   }
+  await loadOutputs();
 }
 
-// Save the edit over the picture it was opened from (`/outputs/overwrite`).
-// Safe to press twice: the viewer holds a copy of the file as it was opened and
-// the sliders re-filter that, so a second save replaces the first rather than
-// grading on top of it — and Reset, then Save changes, puts the original back.
-// That copy goes when another picture is opened, which is what the line says.
-async function saveChanges() {
-  if (S.imageId === null) return;
-  const stem = outputs[index]?.stem;
-  setBusy('lbsavechanges', 'Saving…');
-  $('lberr').textContent = '';
-  try {
-    const key = lookKey();
-    await post('/outputs/overwrite', { image_id: S.imageId });
-    savedKey = key;
-    if (stem) edited.set(stem, Date.now());
-    $('lbsaved').textContent = `saved over ${stem} — Reset and save again to undo, until you move on`;
-    await loadOutputs();
-  } catch (e) {
-    $('lberr').textContent = String(e.message || e);
-  } finally {
-    setIdle('lbsavechanges');
-  }
+function syncSaveButtons() {
+  $('lbsave').disabled = $('lbsavechanges').disabled = opening || saving || S.imageId === null;
 }
 
 // Declarations only above this line; everything that touches the DOM is here.
@@ -398,8 +382,8 @@ export function initOutputs() {
   $('orefresh').addEventListener('click', loadOutputs);
   $('ocurrent').addEventListener('click', () => setGallery('outputs'));
   $('ofavorites').addEventListener('click', () => setGallery('favorite-outputs'));
-  $('lbsave').addEventListener('click', saveEdit);
-  $('lbsavechanges').addEventListener('click', saveChanges);
+  $('lbsave').addEventListener('click', () => saveEdit(false));
+  $('lbsavechanges').addEventListener('click', () => saveEdit(true));
   guardClose(mayLeave);
 
   // On `document`, because a modal <dialog>'s keydown still bubbles out of it —
@@ -436,10 +420,7 @@ export function initOutputs() {
   });
 
   // Save is only pressable once something is open, which IDLE_LABELS can't know.
-  onIdle(() => {
-    $('lbsave').disabled = S.imageId === null;
-    $('lbsavechanges').disabled = S.imageId === null;
-  });
+  onIdle(syncSaveButtons);
 
   loadOutputs();
 }

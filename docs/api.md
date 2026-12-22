@@ -378,8 +378,14 @@ needs a Vulkan device and nothing else.
 - `POST /outputs/overwrite` — `{ "image_id": 3 }`, the Outputs viewer's *Save changes*:
   writes the image on screen back over the saved picture it was opened from, in
   `work/output/` and in your favourites if it is there too, keeping the file's date so
-  the grid keeps its order. Only for an image opened through `/outputs/open` (a 400
+  the grid keeps its order. If the two PNGs differ, use `/save-output` to keep
+  both originals. Only for an image opened through `/outputs/open` (a 400
   otherwise). Returns `{ "path": … }`.
+
+  Both save routes accept an optional `edit_key` alongside `image_id`. Pass the
+  opaque string from the displayed result after all adjustments and strokes
+  finish. If that image now has a different step, mask or look, the save
+  returns HTTP 409 without writing. Omitting the key saves the current state.
 - `POST /download-image` — `{ "image_id": 3 }`, the viewer's *Download*: the image on
   screen as `/save-output` would write it (settings in the PNG when
   `embed_png_settings` is on), but written nowhere. Returns `{ "image_base64", "name" }`,
@@ -400,9 +406,12 @@ needs a Vulkan device and nothing else.
 - `POST /workitems/open` — `{ "id": "1758104523000-12345" }`. Copies the archived image
   back into the working set and returns the `/generate` shape with a fresh `image_id`,
   so the escalations and the sliders work on it immediately. No diffusion runs.
+  When `edits_protected` is true, the server opened the original because it could
+  not restore its edit history. New edits stay in scratch. Use `/save-output`
+  to keep the result. The same applies to `/favorites/open`.
 - `POST /workitems/delete` — `{ "ids": ["…", "…"] }`. Returns `{ "deleted": 2 }`.
 - `POST /favorites/add` — `{ "ids": ["…", "…"] }`. Moves those work items — image,
-  thumbnail and sidecar — into `user/favorite/`, out of reach of `Delete all` and the
+  thumbnail, sidecar and edits — into `user/favorite/`, out of reach of `Delete all` and the
   clear on close. Returns `{ "favorited": 2 }`. They stay in `GET /workitems`.
 - `POST /favorites/remove` — the same body. Moves them back to `work/workitems/`.
 - `GET /favorites`, `GET /favorites/{id}/thumb.png`, `POST /favorites/open`,
@@ -416,6 +425,11 @@ needs a Vulkan device and nothing else.
   `POST /favorite-outputs/delete` deletes from there only. There is no open or thumbnail route of their own: a stem names one
   picture in either gallery, so `/outputs/open`, `/outputs/{stem}/thumb.png` and a
   `source` on `/img2img` or `/video` find a favourite by stem as well.
+
+  The add and remove routes for both work items and outputs try every entry.
+  If any move fails, HTTP 409 includes the successful count in `favorited` and
+  an `error` naming the failed entries. A retry fills in missing files.
+  Conflicting copies are kept on both shelves.
 - `GET /health` — `{ "ok": true, "build": "…" }`, answered on the connection thread
   even mid-render. The page polls it every 2 s and shows a banner after two misses;
   a different `build` than the page first saw means the server was restarted.

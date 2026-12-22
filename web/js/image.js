@@ -1,7 +1,7 @@
 import { $, bar, esc, getJSON, post, numOr, rememberFolds, randomSeed } from './dom.js';
 import { S, P, escErr } from './state.js';
 import { isBusy, setBusy, setIdle, onIdle, redrawBusy } from './busy.js';
-import { cancelPost, onPassResult, onViewerResult, setLook, setPost, setViewerImage, showFullSize } from './viewer.js';
+import { onPassResult, onViewerResult, setLook, setPost, setViewerImage, settleEdits, showFullSize } from './viewer.js';
 import { activeLoop, onJobs, onNotice, onResult, runningJob, soonJobs, stopJob } from './jobs.js';
 import { applyWorkItem, loadWorkItems, markGrid } from './workitems.js';
 import { loraPicker, turboMemory } from './loras.js';
@@ -819,10 +819,6 @@ export function render(data) {
   // A picture landed, so the stage shows it rather than the layout frame;
   // the switch above it brings the boxes back.
   showPicture();
-  // A different picture from the one under the sliders: a re-filter of the
-  // old one still in flight must not land on top of it. A run's image can
-  // arrive mid-drag now that the sliders stay live during one.
-  if (data.image_id !== S.imageId) cancelPost();
   // The same picture at the same size (a refine, an adjustment baked, a step
   // back) keeps the dialog's view; anything else is re-centred.
   const same = data.image_id === S.imageId && lastImage?.width === data.width && lastImage?.height === data.height;
@@ -919,6 +915,7 @@ export function render(data) {
   // back to an ungraded picture.
   // `setLook` also restores the area and what the Crop fold says.
   setLook(data);
+  $('recovery').textContent = $('lbrecovery').textContent;
   $('postms').textContent = '';
   // A pass still waiting on its request keeps saying so.
   redrawBusy();
@@ -1396,7 +1393,9 @@ export async function saveOutput() {
   setBusy('saveout', 'Saving…');
   $('lberr').textContent = '';
   try {
-    const data = await post('/save-output', { image_id: S.imageId });
+    const snapshot = await settleEdits();
+    const data = await post('/save-output', snapshot);
+    if (snapshot.image_id !== S.imageId) return;
     $('lbsaved').textContent = `saved → ${data.path}`;
   } catch (e) {
     $('lberr').textContent = String(e.message || e);

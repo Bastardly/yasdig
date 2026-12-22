@@ -117,9 +117,10 @@ impl Retained {
         let (Some(items), Some(work)) = (&self.items, &p.work_id) else {
             return;
         };
-        if p.opened_from.is_some() {
+        if p.opened_from.is_some() || p.edits_protected {
             return;
         }
+        let _guard = lock(&workitems::SHELVES);
         let Some(dir) = items.edits_home(work) else {
             return;
         };
@@ -169,6 +170,14 @@ impl Retained {
         }
     }
 
+    fn for_save(&self, id: u64, expected: Option<&str>) -> Result<Pending> {
+        let p = self.get(id, "save")?;
+        if expected.is_some_and(|key| key != p.edit_key()) {
+            return Err(Superseded.into());
+        }
+        Ok(p)
+    }
+
     /// The slot an entry is in, so an escalation lands back where it was.
     pub fn slot_of(&self, id: u64) -> Slot {
         self.live.get(&id).and_then(|l| l.slot).unwrap_or(Slot::Image)
@@ -191,7 +200,10 @@ impl Retained {
             self.drop_if_free(k);
         }
         let pins = self.live.get(&id).map_or(0, |l| l.pins) + u32::from(pin);
-        self.persist(&entry);
+        // A plain open is not an edit. A Reset still persists through update.
+        if entry.edited() {
+            self.persist(&entry);
+        }
         self.live.insert(
             id,
             Live {
@@ -1165,6 +1177,10 @@ pub struct GenResult {
     pub at: usize,
     /// Handle for [`Engine::refine`] / [`Engine::hires`] / [`Display::adjust`].
     pub image_id: u64,
+    /// Opaque identity of this displayed step, masks and look within a run.
+    pub edit_key: String,
+    /// Opening fell back to the original. Its old edits must stay untouched.
+    pub edits_protected: bool,
     /// The archived generation this descends from, so the UI can mark which
     /// thumbnail is on screen. Unrelated to `image_id`: that one addresses the
     /// in-memory cache and restarts at 0, this one outlives the process.
@@ -1288,6 +1304,9 @@ struct Pending {
     /// on screen, whatever made it, and History is there to step back.
     /// A stem, never a path, for `source`'s reason.
     opened_from: Option<String>,
+    /// Survives every pass on a recovery open, including a return to the
+    /// same live entry. Save to output still works on the scratch copy.
+    edits_protected: bool,
     refine_passes: u32,
     hires_passes: u32,
     /// How many escalations this result has been through. Only used to keep
@@ -2309,6 +2328,7 @@ impl Engine {
             work_id,
             source: None,
             opened_from: None,
+            edits_protected: false,
             refine_passes: 0,
             hires_passes: 0,
             step: 0,
@@ -2571,6 +2591,7 @@ impl Engine {
             work_id,
             source: Some(req.source.clone()),
             opened_from: None,
+            edits_protected: false,
             refine_passes: 0,
             hires_passes: 0,
             step: 0,
@@ -4684,6 +4705,7 @@ impl Display {
     /// the agent opens its keeper to run a pass on it.
     pub fn open_in(&mut self, work_id: &str, shelf: Shelf, slot: Slot) -> Result<GenResult> {
         let mut item = self.items.load(shelf, work_id)?;
+        item.id = work_id.to_string();
         for note in self.cfg.refit_parts(&mut item.profile) {
             eprintln!("[yasdig] reopening {work_id}: {note}");
         }
@@ -4709,8 +4731,15 @@ impl Display {
         }
 
         let id = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
-        if let Some(dir) = self.items.edits_home(work_id) {
-            let kept = edits::load(&dir).and_then(|r| r.map(|r| self.reopen_edits(id, &dir, r, &item)).transpose());
+        let mut edits_protected = false;
+        {
+            // Locate and read the record on one shelf. A move during the
+            // later copy can fail safely, but mustn't look like no history.
+            let guard = lock(&workitems::SHELVES);
+            let dir = self.items.edits_home(work_id).context("work item is no longer available")?;
+            let record = edits::load(&dir);
+            drop(guard);
+            let kept = record.and_then(|r| r.map(|r| self.reopen_edits(id, &dir, r, &item)).transpose());
             match kept {
                 Ok(Some((entry, png, fsr_ms))) => {
                     let result = entry.result(id, png, Timings { fsr_ms, ..Default::default() });
@@ -4718,7 +4747,10 @@ impl Display {
                     return Ok(result);
                 }
                 Ok(None) => {}
-                Err(e) => eprintln!("[yasdig] {work_id}'s edits can't be read, opening the original: {e:#}"),
+                Err(e) => {
+                    edits_protected = true;
+                    eprintln!("[yasdig] {work_id}'s edits can't be read, opening the original: {e:#}");
+                }
             }
         }
 
@@ -4760,6 +4792,7 @@ impl Display {
             // where the picture came from.
             source: item.source,
             opened_from: None,
+            edits_protected,
             refine_passes: item.refine_passes,
             hires_passes: item.hires_passes,
             step: 0,
@@ -4825,6 +4858,7 @@ impl Display {
             work_id: Some(item.id.clone()),
             source: item.source.clone(),
             opened_from: None,
+            edits_protected: false,
             refine_passes: cur.refine_passes,
             hires_passes: cur.hires_passes,
             step: cur.step,
@@ -4938,6 +4972,7 @@ impl Display {
             work_id: item.as_ref().map(|i| i.id.clone()),
             source: item.as_ref().and_then(|i| i.source.clone()),
             opened_from: Some(stem.to_string()),
+            edits_protected: false,
             refine_passes: item.as_ref().map(|i| i.refine_passes).unwrap_or(0),
             hires_passes: item.as_ref().map(|i| i.hires_passes).unwrap_or(0),
             step: item.as_ref().map(|i| i.step).unwrap_or(0),
@@ -4955,8 +4990,8 @@ impl Display {
     /// `Slot::Output` knows that file (`Pending::opened_from`); anything else is
     /// refused rather than guessed at. Why it is safe to do: see
     /// [`workitems::Store::overwrite_output`].
-    pub fn overwrite_output(&self, id: u64) -> Result<PathBuf> {
-        let p = lock(&self.retained).get(id, "save")?;
+    pub fn overwrite_output(&self, id: u64, expected: Option<&str>) -> Result<PathBuf> {
+        let p = lock(&self.retained).for_save(id, expected)?;
         let stem = p
             .opened_from
             .as_deref()
@@ -4971,8 +5006,8 @@ impl Display {
     /// means by *this one* includes wherever the two sliders were left. The
     /// unsharpened version is already archived for every generation, so nothing
     /// is lost by saving the filtered one here.
-    pub fn save_output(&self, id: u64) -> Result<PathBuf> {
-        let p = lock(&self.retained).get(id, "save")?;
+    pub fn save_output(&self, id: u64, expected: Option<&str>) -> Result<PathBuf> {
+        let p = lock(&self.retained).for_save(id, expected)?;
         let item = Self::item(id, &p);
         self.items.save_output(&p.display, &item, self.cfg.settings().embed_png_settings)
     }
@@ -5099,6 +5134,23 @@ fn publish(
 }
 
 impl Pending {
+    /// A step number is reused after branching. Scratch filenames, on the
+    /// other hand, are unique for every new raw and every repainted mask.
+    /// Keep paths off the wire and avoid retaining another full PNG in JS.
+    fn edit_key(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        self.raw.hash(&mut key);
+        serde_json::to_vec(&(self.filters, self.area)).expect("serializable look").hash(&mut key);
+        for (tool, stroke) in &self.brushes {
+            tool.as_str().hash(&mut key);
+            stroke.mask.hash(&mut key);
+            stroke.amount.to_bits().hash(&mut key);
+            stroke.from.hash(&mut key);
+        }
+        format!("{:016x}", key.finish())
+    }
+
     fn result(&self, id: u64, png: Vec<u8>, timings: Timings) -> GenResult {
         let steps = self.steps();
         GenResult {
@@ -5113,6 +5165,8 @@ impl Pending {
             refine_passes: self.refine_passes,
             hires_passes: self.hires_passes,
             image_id: id,
+            edit_key: self.edit_key(),
+            edits_protected: self.edits_protected,
             work_id: self.work_id.clone(),
             can_hires: self.hires_fits(),
             model: self.profile.name.clone(),
@@ -6216,6 +6270,7 @@ mod tests {
             work_id: None,
             source: None,
             opened_from: None,
+            edits_protected: false,
             refine_passes: 0,
             hires_passes: 0,
             step: 0,
@@ -6311,6 +6366,59 @@ mod tests {
         let rec = edits::load(&folder).unwrap().unwrap();
         assert_eq!(rec.steps.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(), ["Generated", "b"]);
         assert_eq!((rec.at, rec.filters.saturation, rec.brushes.len()), (1, 0.3, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recovery_open_and_subsequent_edits_preserve_unreadable_history() {
+        let dir = scratch("recover");
+        let (items, p) = edited_item(&dir);
+        let folder = items.edits_dir(Shelf::Work, "w1");
+        let mut r = Retained::with_store(items);
+        r.store(1, Slot::Image, p, false);
+        let mut record = edits::load(&folder).unwrap().unwrap();
+        record.version += 1;
+        let newer = serde_json::to_vec(&record).unwrap();
+        std::fs::write(folder.join("edits.json"), &newer).unwrap();
+        let mut original = Pending {
+            work_id: Some("w1".into()),
+            edits_protected: edits::load(&folder).is_err(),
+            ..live(&dir, "original")
+        };
+        let json = crate::result_json(&original.result(2, vec![], Default::default()));
+        let reply: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(reply["edits_protected"], true);
+        assert_eq!(reply["edit_key"], original.edit_key());
+        r.store(2, Slot::Image, original.clone(), false);
+        original.filters.saturation = 0.8;
+        assert!(r.update(2, original));
+        assert_eq!(std::fs::read(folder.join("edits.json")).unwrap(), newer);
+        for step in record.steps {
+            assert!(folder.join(step.file).is_file());
+        }
+        assert_eq!(std::fs::read(folder.join(&record.brushes[0].file)).unwrap(), b"m");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_identifies_the_step_and_repainted_masks_even_at_the_same_depth_and_amount() {
+        let dir = scratch("save-key");
+        let (_, mut p) = edited_item(&dir);
+        let key = p.edit_key();
+        let mut branch = p.clone();
+        branch.raw = dir.join("other-branch.png");
+        assert_ne!(key, branch.edit_key());
+        p.brushes.get_mut(&crate::brush::Tool::Blur).unwrap().mask = dir.join("repaint.png");
+        let repainted = p.edit_key();
+        assert_ne!(key, repainted);
+        let mut r = Retained::default();
+        r.store(1, Slot::Output, p.clone(), false);
+        assert!(r.for_save(1, Some(&key)).is_err_and(|e| e.is::<super::Superseded>()));
+        assert!(r.for_save(1, Some(&repainted)).is_ok());
+        p.filters.saturation = 0.9;
+        assert!(r.update(1, p));
+        assert!(r.for_save(1, Some(&repainted)).is_err());
+        assert!(r.for_save(1, None).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

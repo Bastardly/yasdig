@@ -39,13 +39,22 @@ use crate::config::Profile;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Makes each in-flight thumbnail write its own temp file. See
 /// [`Store::ensure_output_thumb`].
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+// Each worker and connection builds its own Store. Keep the shelf fixed from
+// choosing an edits folder through writing its record, and from copying the
+// first companion through removing the source. Never take the retained-image
+// lock while holding either of these.
+pub(crate) static SHELVES: Mutex<()> = Mutex::new(());
+static GALLERIES: Mutex<()> = Mutex::new(());
 
 /// Stored thumbnail height. Twice the 200 px the grid displays, so the strip is
 /// sharp on a HiDPI screen; ~25 KB each, against ~3 MB for the image itself.
@@ -307,6 +316,7 @@ impl Store {
     /// Mark a just-archived generation as the agent's. It is on the work
     /// shelf: nothing can have starred it between `save` and this.
     pub fn set_agent(&self, id: &str, trace: AgentTrace) -> Result<()> {
+        let _guard = crate::pipeline::lock(&SHELVES);
         let mut item = self.load(Shelf::Work, id)?;
         item.agent = Some(trace);
         write_sidecar(&self.sidecar_path(Shelf::Work, id), &item)
@@ -381,6 +391,11 @@ impl Store {
     /// One shelf only. `Delete all` on the grid is this in a loop, and the
     /// favourites shelf has to be out of its reach or the feature does nothing.
     pub fn delete(&self, shelf: Shelf, id: &str) -> Result<()> {
+        let _guard = crate::pipeline::lock(&SHELVES);
+        self.remove_item(shelf, id)
+    }
+
+    fn remove_item(&self, shelf: Shelf, id: &str) -> Result<()> {
         if !valid_id(id) {
             bail!("'{id}' is not a work item id");
         }
@@ -411,6 +426,7 @@ impl Store {
     /// keep. A missing *thumbnail* is not: an entry old enough to lack one is
     /// still worth keeping.
     pub fn favorite(&self, id: &str) -> Result<()> {
+        let _guard = crate::pipeline::lock(&SHELVES);
         if !valid_id(id) {
             bail!("'{id}' is not a work item id");
         }
@@ -421,25 +437,22 @@ impl Store {
             return Ok(());
         }
         copy_picture(work, fav, id, true)?;
-        copy_edits(&self.edits_dir(Shelf::Work, id), &self.edits_dir(Shelf::Favorites, id))?;
-        self.delete(Shelf::Work, id)
+        self.remove_item(Shelf::Work, id)
     }
 
     /// Un-star: move a favourite back to `work/workitems/`, where `Delete all`
     /// can reach it again. Never a delete — that is `/favorites/delete`. An
-    /// item already on both shelves just loses its favourite copy.
+    /// item already on both shelves might be halfway through an earlier move.
     pub fn unfavorite(&self, id: &str) -> Result<()> {
+        let _guard = crate::pipeline::lock(&SHELVES);
         if !valid_id(id) {
             bail!("'{id}' is not a work item id");
         }
         if !self.image_path(Shelf::Favorites, id).is_file() {
             return Ok(());
         }
-        if !self.image_path(Shelf::Work, id).is_file() {
-            copy_picture(self.shelf_dir(Shelf::Favorites), self.shelf_dir(Shelf::Work), id, true)?;
-            copy_edits(&self.edits_dir(Shelf::Favorites, id), &self.edits_dir(Shelf::Work, id))?;
-        }
-        self.delete(Shelf::Favorites, id)
+        copy_picture(self.shelf_dir(Shelf::Favorites), self.shelf_dir(Shelf::Work), id, true)?;
+        self.remove_item(Shelf::Favorites, id)
     }
 
     /// Remove a saved image from `work/output/`: the PNG, its sidecar and its
@@ -455,6 +468,11 @@ impl Store {
     /// One gallery only, for the reason [`Store::delete`] is one shelf: a
     /// delete that reached both would take the favourites with the rest.
     pub fn delete_output(&self, gallery: Gallery, stem: &str) -> Result<()> {
+        let _guard = crate::pipeline::lock(&GALLERIES);
+        self.remove_output(gallery, stem)
+    }
+
+    fn remove_output(&self, gallery: Gallery, stem: &str) -> Result<()> {
         if !valid_id(stem) {
             bail!("'{stem}' is not an output name");
         }
@@ -481,6 +499,7 @@ impl Store {
     /// `work/output/` by hand is listed, so it can be kept. The stem doesn't
     /// change — stems are unique across both galleries (`free_stem`).
     pub fn favorite_output(&self, stem: &str) -> Result<()> {
+        let _guard = crate::pipeline::lock(&GALLERIES);
         if !valid_id(stem) {
             bail!("'{stem}' is not an output name");
         }
@@ -489,12 +508,13 @@ impl Store {
             return Ok(());
         }
         copy_picture(out, fav, stem, false)?;
-        self.delete_output(Gallery::Output, stem)
+        self.remove_output(Gallery::Output, stem)
     }
 
     /// Un-star a saved image: back into `work/output/`. [`Store::unfavorite`]
     /// for the Outputs tab.
     pub fn unfavorite_output(&self, stem: &str) -> Result<()> {
+        let _guard = crate::pipeline::lock(&GALLERIES);
         if !valid_id(stem) {
             bail!("'{stem}' is not an output name");
         }
@@ -502,10 +522,8 @@ impl Store {
         if media(fav, stem).is_none() {
             return Ok(());
         }
-        if media(out, stem).is_none() {
-            copy_picture(fav, out, stem, false)?;
-        }
-        self.delete_output(Gallery::Favorites, stem)
+        copy_picture(fav, out, stem, false)?;
+        self.remove_output(Gallery::Favorites, stem)
     }
 
     /// Keep the image currently on screen. Saves `display` rather than the
@@ -524,11 +542,14 @@ impl Store {
     pub fn save_output(&self, display: &Path, item: &WorkItem, embed: bool) -> Result<PathBuf> {
         std::fs::create_dir_all(&self.output)
             .with_context(|| format!("creating {}", self.output.display()))?;
-        let stem = self.free_stem(&format!("{}-s{}", item.id, item.step));
-        let png = self.output.join(format!("{stem}.png"));
         let bytes = output_bytes(display, embed.then_some(item))?;
-        std::fs::write(&png, bytes).with_context(|| format!("saving to {}", png.display()))?;
-        write_sidecar(&self.output.join(format!("{stem}.json")), item)?;
+        let (stem, png) = {
+            let _guard = crate::pipeline::lock(&GALLERIES);
+            let base = format!("{}-s{}", item.id, item.step);
+            let (stem, png) = self.write_new(&base, "png", &bytes)?;
+            write_sidecar(&png.with_extension("json"), item)?;
+            (stem, png)
+        };
         // Best-effort: a save that produced the PNG the user asked for has done
         // its job, and a missing thumbnail is something `ensure_output_thumb`
         // fixes on the first request for it anyway. Failing the save over the
@@ -539,8 +560,30 @@ impl Store {
         Ok(png)
     }
 
-    /// The first `{base}`, `{base}-2`, `{base}-3`… whose PNG exists in neither
-    /// gallery.
+    /// Reserve the name with the create itself. The display worker, automatic
+    /// saves and concurrent imports can all want the same origin and step.
+    fn write_new(&self, base: &str, ext: &str, bytes: &[u8]) -> Result<(String, PathBuf)> {
+        loop {
+            let stem = self.free_stem(base);
+            if !valid_id(&stem) {
+                bail!("cannot save under that output name");
+            }
+            let path = self.output.join(format!("{stem}.{ext}"));
+            let mut file = match std::fs::File::create_new(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_file() => continue,
+                Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
+            };
+            if let Err(e) = file.write_all(bytes) {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                return Err(e).with_context(|| format!("writing {}", path.display()));
+            }
+            return Ok((stem, path));
+        }
+    }
+
+    /// The first `{base}`, `{base}-2`, `{base}-3`… unused in either gallery.
     ///
     /// Both, not just `work/output/`: that is what lets a stem name one picture
     /// wherever it lives (see [`Gallery`]). Checking only the gallery being
@@ -588,18 +631,8 @@ impl Store {
         // can pick the same free stem at once, and a plain write would let the
         // second replace the first under one name.
         let base = format!("{}-import", new_id(0));
-        let (stem, path, mut file) = loop {
-            let stem = self.free_stem(&base);
-            let path = self.output.join(format!("{stem}.png"));
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(f) => break (stem, path, f),
-                // Another upload took it between `free_stem` and here; the
-                // next `free_stem` sees its file and moves on.
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
-            }
-        };
-        std::io::Write::write_all(&mut file, png).with_context(|| format!("writing {}", path.display()))?;
+        let guard = crate::pipeline::lock(&GALLERIES);
+        let (stem, _) = self.write_new(&base, "png", png)?;
 
         let item = WorkItem {
             id: stem.clone(),
@@ -632,6 +665,7 @@ impl Store {
             agent: None,
         };
         write_sidecar(&self.output.join(format!("{stem}.json")), &item)?;
+        drop(guard);
         if let Err(e) = self.ensure_output_thumb(&stem) {
             eprintln!("[yasdig] thumbnail for {stem} deferred: {e:#}");
         }
@@ -657,16 +691,8 @@ impl Store {
             .with_context(|| format!("creating {}", self.output.display()))?;
         // `create_new`, retried, for `import`'s reason.
         let base = format!("{}-sound", new_id(0));
-        let (stem, path, mut file) = loop {
-            let stem = self.free_stem(&base);
-            let path = self.output.join(format!("{stem}.wav"));
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(f) => break (stem, path, f),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).with_context(|| format!("creating {}", path.display())),
-            }
-        };
-        std::io::Write::write_all(&mut file, wav).with_context(|| format!("writing {}", path.display()))?;
+        let _guard = crate::pipeline::lock(&GALLERIES);
+        let (stem, _) = self.write_new(&base, "wav", wav)?;
         Ok((stem, secs))
     }
 
@@ -782,6 +808,7 @@ impl Store {
     /// halfway leaves the old file whole. The sidecar is left alone: it still
     /// says how the picture was made.
     pub fn overwrite_output(&self, stem: &str, display: &Path, embed: bool) -> Result<PathBuf> {
+        let _guard = crate::pipeline::lock(&GALLERIES);
         if !valid_id(stem) {
             bail!("'{stem}' is not an output name");
         }
@@ -792,6 +819,11 @@ impl Store {
             .collect();
         if copies.is_empty() {
             bail!("'{stem}' is no longer in work/output/ or your favourites — use Save as new output");
+        }
+        if let [current, favorite] = copies.as_slice() {
+            if !same_file_contents(current, favorite)? {
+                bail!("'{stem}' differs between shelves — use Save as new output to keep both copies");
+            }
         }
         // The settings from the sidecar it was saved with; a PNG dropped in by
         // hand has none and is written plain.
@@ -976,26 +1008,45 @@ fn sort_outputs(out: &mut [Output]) {
     out.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then(b.stem.cmp(&a.stem)));
 }
 
-/// Copy one picture's files between two directories of the same layout:
-/// `{stem}.png`, `{stem}.json` (required when `sidecar` is), and
-/// `{stem}-thumb.png` when there is one. The modification time comes along,
-/// since the output gallery is ordered by it and starring an image must not
-/// move it to the front.
-/// An item's edits folder onto another shelf, file by file (it is flat).
-/// None is nothing to do. The record goes last, so a half copy has none and
-/// opens as the original rather than as a record naming missing files.
-fn copy_edits(from: &Path, to: &Path) -> Result<()> {
-    let Ok(entries) = std::fs::read_dir(from) else {
-        return Ok(());
-    };
-    std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
-    let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect();
-    files.sort_by_key(|p| p.file_name().is_some_and(|n| n == "edits.json"));
-    for f in files {
-        let dst = to.join(f.file_name().unwrap_or_default());
-        std::fs::copy(&f, &dst).with_context(|| format!("keeping {}", f.display()))?;
+/// A move can be retried after any file. An older build may already have
+/// left a complete or partial copy on this shelf. Only identical files count
+/// as copied. Compare in blocks since an output can be a large AVI.
+fn same_file_contents(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
     }
-    Ok(())
+    let (mut left, mut right) = ([0; 16384], [0; 16384]);
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Publish a whole file at a time. A failed copy must never leave a short
+/// destination that looks like a conflicting user file on retry.
+fn copy_companion(src: &Path, dst: &Path) -> Result<()> {
+    let tmp = dst.with_extension(format!("{}.{}.part", std::process::id(), TMP_COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let mut out = std::fs::File::create_new(&tmp)?;
+    let result = (|| -> std::io::Result<()> {
+        let mut input = std::fs::File::open(src)?;
+        std::io::copy(&mut input, &mut out)?;
+        if let Ok(t) = input.metadata().and_then(|m| m.modified()) {
+            let _ = out.set_modified(t);
+        }
+        drop(out);
+        std::fs::rename(&tmp, dst)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("keeping {} in {}", src.display(), dst.display()))
 }
 
 /// Delete an edits folder: its files, then the folder — never
@@ -1018,26 +1069,65 @@ fn media(dir: &Path, stem: &str) -> Option<PathBuf> {
     ["png", "avi", "wav"].into_iter().map(|x| dir.join(format!("{stem}.{x}"))).find(|p| p.is_file())
 }
 
-fn copy_picture(from: &Path, to: &Path, stem: &str, sidecar: bool) -> Result<()> {
+/// Check existing companions before copying anything. Place edits.json
+/// after its steps and the main file last, so a failed move stays on the
+/// original shelf. Only the caller removes the source, after success.
+fn copy_picture(from: &Path, to: &Path, stem: &str, work_item: bool) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
-    // The picture, or a saved clip in its place: one of the two is required.
-    let main = media(from, stem)
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| format!("{stem}.png"));
-    for (name, required) in [
-        (main, true),
-        (format!("{stem}.json"), sidecar),
-        (format!("{stem}-thumb.png"), false),
-    ] {
-        let src = from.join(&name);
-        if !required && !src.is_file() {
-            continue;
+    let main = if work_item {
+        from.join(format!("{stem}.png"))
+    } else {
+        media(from, stem).with_context(|| format!("'{stem}' is no longer there"))?
+    };
+    let name = main.file_name().context("missing file name")?;
+    if !work_item {
+        for ext in ["png", "avi", "wav"] {
+            let other = format!("{stem}.{ext}");
+            if name != other.as_str() && (from.join(&other).try_exists()? || to.join(&other).try_exists()?) {
+                bail!("another file also uses '{stem}' — both shelves were kept");
+            }
         }
-        let dst = to.join(&name);
-        std::fs::copy(&src, &dst).with_context(|| format!("keeping {}", src.display()))?;
-        if let Ok(t) = std::fs::metadata(&src).and_then(|m| m.modified()) {
-            let _ = std::fs::File::options().write(true).open(&dst).and_then(|f| f.set_modified(t));
+    }
+    let mut files = Vec::new();
+    if work_item {
+        let dir = PathBuf::from(format!("{stem}.edits"));
+        if from.join(&dir).try_exists()? {
+            for entry in std::fs::read_dir(from.join(&dir))? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    bail!("unexpected entry in {} — both shelves were kept", from.join(&dir).display());
+                }
+                files.push(dir.join(entry.file_name()));
+            }
+            files.sort_by_key(|p| p.file_name().is_some_and(|n| n == "edits.json"));
         }
+    }
+    let sidecar = PathBuf::from(format!("{stem}.json"));
+    if work_item || from.join(&sidecar).try_exists()? {
+        files.push(sidecar);
+    }
+    let thumb = PathBuf::from(format!("{stem}-thumb.png"));
+    if from.join(&thumb).is_file() && !to.join(&thumb).is_file() {
+        files.push(thumb);
+    }
+    files.push(PathBuf::from(name));
+    let mut missing = Vec::new();
+    for file in files {
+        let (src, dst) = (from.join(&file), to.join(&file));
+        if !src.is_file() {
+            bail!("missing {} — both shelves were kept", src.display());
+        }
+        if !dst.try_exists()? {
+            missing.push((src, dst));
+        } else if !same_file_contents(&src, &dst)? {
+            bail!("{} differs between shelves — both copies were kept", file.display());
+        }
+    }
+    for (src, dst) in missing {
+        if let Some(dir) = dst.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        copy_companion(&src, &dst)?;
     }
     Ok(())
 }
@@ -1238,6 +1328,82 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn simultaneous_saves_keep_both_pictures_with_their_settings() {
+        let dir = std::env::temp_dir().join(format!("yasdig-saves-{}", new_id(4)));
+        let ready = std::sync::Barrier::new(2);
+        let save = |n: u8| {
+            let store = Store::new(&dir, &dir.join("user"));
+            let mut it = item("same", 123);
+            it.prompt = n.to_string();
+            let src = dir.join(format!("src-{n}.png"));
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([n, 2, 3, 255])).save(&src).unwrap();
+            ready.wait();
+            store.save_output(&src, &it, true).unwrap()
+        };
+        let (a, b) = std::thread::scope(|s| {
+            let first = s.spawn(|| save(1));
+            let second = save(2);
+            (first.join().unwrap(), second)
+        });
+        assert_ne!(a, b);
+        for (path, n) in [(a, 1), (b, 2)] {
+            let json = std::fs::read(path.with_extension("json")).unwrap();
+            assert_eq!(serde_json::from_slice::<WorkItem>(&json).unwrap().prompt, n.to_string());
+            assert_eq!(image::open(path).unwrap().to_rgba8()[(0, 0)][0], n);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn retry_unstar_repairs_a_partial_move_before_removing_the_favorite() {
+        let dir = std::env::temp_dir().join(format!("yasdig-retry-{}", new_id(5)));
+        let store = Store::new(&dir, &dir.join("user"));
+        let (fav, work) = (Shelf::Favorites, Shelf::Work);
+        let edits = store.edits_dir(fav, "pic");
+        let dest = store.edits_dir(work, "pic");
+        std::fs::create_dir(&edits).unwrap();
+        std::fs::write(edits.join("edits.json"), b"history").unwrap();
+        std::fs::write(edits.join("step.png"), b"a step").unwrap();
+        std::fs::write(store.sidecar_path(fav, "pic"), b"settings").unwrap();
+        // Older versions copied the PNG first. Block the remaining files.
+        for shelf in [fav, work] {
+            std::fs::write(store.image_path(shelf, "pic"), b"original").unwrap();
+        }
+        std::fs::write(&dest, b"blocked").unwrap();
+        assert!(store.unfavorite("pic").is_err());
+        assert!(store.image_path(fav, "pic").exists() && edits.join("step.png").exists());
+        std::fs::remove_file(&dest).unwrap();
+        store.unfavorite("pic").unwrap();
+        assert_eq!(std::fs::read(store.sidecar_path(work, "pic")).unwrap(), b"settings");
+        assert_eq!(std::fs::read(dest.join("edits.json")).unwrap(), b"history");
+        assert_eq!(std::fs::read(dest.join("step.png")).unwrap(), b"a step");
+        assert!(!edits.exists() && !store.image_path(fav, "pic").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn conflicting_outputs_keep_both_copies_and_report_the_conflict() {
+        let dir = std::env::temp_dir().join(format!("yasdig-conflict-{}", new_id(6)));
+        let store = Store::new(&dir, &dir.join("user"));
+        let fav = store.favorite_outputs.join("pic.png");
+        let out = store.output.join("pic.png");
+        std::fs::write(&fav, b"blue").unwrap();
+        std::fs::write(&out, b"pink").unwrap();
+        std::fs::write(fav.with_extension("json"), b"settings").unwrap();
+        assert!(store.unfavorite_output("pic").is_err());
+        assert!(store.favorite_output("pic").is_err());
+        assert!(store.overwrite_output("pic", &out, false).is_err());
+        assert_eq!(std::fs::read(&fav).unwrap(), b"blue");
+        assert_eq!(std::fs::read(&out).unwrap(), b"pink");
+        assert!(!out.with_extension("json").exists());
+        std::fs::copy(&fav, &out).unwrap();
+        store.unfavorite_output("pic").unwrap();
+        assert_eq!(std::fs::read(out.with_extension("json")).unwrap(), b"settings");
+        assert!(!fav.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// *Save changes*: the new pixels land over every copy of the stem, the
