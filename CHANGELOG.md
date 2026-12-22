@@ -3,6 +3,26 @@
 What changed in each release of yasdig. Each release's executables are on the
 [Releases page](https://github.com/Bastardly/yasdig/releases).
 
+## 0.17.1 — 2026-12-22
+
+### Fixed
+
+- **Save waits for your last edit.** You can move a slider or paint a stroke
+  and click Save straight away. If an edit fails, Yasdig stops the save
+  and shows the error.
+- **Outputs warns before you leave unsaved changes**, including a second
+  stroke at the same strength, a different crop at the same point in History,
+  or changes made while a save was finishing.
+- **Switching back to Image** brings back the adjusted picture and its sliders
+  together.
+- **Two saves at once** now keep separate files, each with its own settings.
+- **Moving pictures to or from Favorites** can be retried after an interruption.
+  Yasdig copies missing files, including edit history, before removing the
+  original. If the copies disagree, it keeps both and tells you which move failed.
+- **Unreadable edit history stays intact.** Yasdig opens the original with a
+  warning and pauses automatic saving for that work item. Use **Save to output**
+  to keep any new changes before moving on.
+
 ## 0.17.0 — 2026-12-15
 
 ### Added
