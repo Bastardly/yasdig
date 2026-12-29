@@ -85,6 +85,7 @@ A new trap goes in the area's file, not here; a new source file goes in its `pat
 | settings layers, per-model settings, prompt variables, **adding a per-model or video knob** | `settings.md` | `settings.rs`, `variables.rs`, `settings.js`, `modelsettings.js` |
 | the sd-cli sandbox (seccomp, Landlock, AppContainer) | `sandbox.md` | `src/sandbox.rs` |
 | video: the Video › Scene › Shot › Part storyboard, discovery, LTX/H3/Wan, plans, drafts, sounds, narrated stills, export | `video.md` | `videos.rs`, `story.rs`, `narration.rs`, `voices.rs`, `avi.rs`, `h3prompt.rs`, `video.js`, `storyboard.js`, `shots.js`, … |
+| the Story tab: beats, narration timing, story runs and passes | `story-tab.md` | `src/tale/`, `tale.js`, `storytime.js` |
 | Convert, scaled-fp8 folding, INT8 unpack, Merge, LoRA bake-in | `convert.md` | `convert.rs`, `foldscale.rs`, `half.rs`, `int8rot.rs`, `merge.rs`, `convert.js`, `merge.js` |
 
 ## Invariants

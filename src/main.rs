@@ -159,6 +159,7 @@ mod settings;
 mod shutdown;
 mod startup;
 mod story;
+mod tale;
 mod sr;
 mod variables;
 mod videos;
@@ -316,6 +317,8 @@ enum Work {
     CastDraw(cast::DrawRequest),
     /// A prompt rewritten in full (`agent::enhance`).
     Enhance(Box<agent::enhance::Request>),
+    /// A story's work, a step per ticket (`tale::run::step`).
+    Story { id: String },
 }
 
 impl Work {
@@ -339,7 +342,8 @@ impl Work {
             | Work::ExtendClip(_)
             | Work::Agent { .. }
             | Work::CastDraw(_)
-            | Work::Enhance(_) => None,
+            | Work::Enhance(_)
+            | Work::Story { .. } => None,
         }
     }
 }
@@ -519,6 +523,7 @@ fn run(args: &[String]) -> Result<()> {
     // Nothing is queued yet, so a chat that says the agent is working on it
     // was cut off by the last stop.
     agent::store(&cfg).settle_all();
+    tale::TaleStore::of(&cfg).settle();
     // Clips from before Video 2.0 become Videos of one scene, once.
     video_store(&cfg).convert_old();
 
@@ -546,6 +551,10 @@ fn run(args: &[String]) -> Result<()> {
                         Work::Agent { chat } => Some(chat.clone()),
                         _ => None,
                     };
+                    let story = match &ticket.work {
+                        Work::Story { id } => Some(id.clone()),
+                        _ => None,
+                    };
                     // A panic here used to end the thread with the job still
                     // marked running: its request waited for ever, and so did
                     // everything queued behind it. Caught, it fails that one
@@ -565,6 +574,9 @@ fn run(args: &[String]) -> Result<()> {
                             .unwrap_or_else(|| "unknown cause".into());
                         eprintln!("[yasdig] GPU worker caught a panic in job {id}: {why}");
                         worker_queue.abort(id, format!("the GPU worker failed on this job: {why}"));
+                        if let Some(id) = story {
+                            tale::ended(engine.cfg(), &id, &format!("Stopped: the GPU worker failed ({why})."));
+                        }
                         if let Some(chat) = agent_chat {
                             let _ = agent::store(engine.cfg()).update(&chat, |c| {
                                 c.session.state = agent::chat::State::Failed;
@@ -745,6 +757,17 @@ fn diffuse(engine: &mut Engine, saver: &pipeline::Display, queue: &Jobs, t: jobs
             let cfg = engine.cfg().clone();
             queue.finish(t.id, agent::enhance::run(&cfg, engine.monitor(), &req).and_then(|r| json_body(&r)))
         }
+        Work::Story { id } => match tale::run::step(engine, queue, &id, t.id) {
+            Ok(true) => {
+                queue.image_done(t.id);
+            }
+            Ok(false) => queue.finish(t.id, Ok(String::new())),
+            // The story says what failed, as a chat does.
+            Err(e) => {
+                eprintln!("[yasdig] story {id}: {e:#}");
+                queue.finish(t.id, Err(e));
+            }
+        },
         Work::Agent { chat } => match agent::step(engine, queue, &chat, t.id) {
             Ok(true) => {
                 queue.image_done(t.id);
@@ -918,6 +941,10 @@ fn route(
 
     // The Cast tab and its editor (`cast::route`).
     if let Some(r) = cast::route(conn, &req.method, &req.path, &req.body, cfg, lanes) {
+        return r;
+    }
+    // The Story tab's (`tale::routes`).
+    if let Some(r) = tale::routes::route(conn, &req.method, &req.path, &req.body, cfg, lanes) {
         return r;
     }
     // The Assistant panels' (`agent::routes`): chats, their pictures, a turn.
@@ -4029,6 +4056,9 @@ fn handle_stop_job(
             // A queued button press was holding its image.
             if let Some(id) = work.pinned() {
                 lock(&lanes.retained).unpin(id);
+            }
+            if let Work::Story { id } = &work {
+                tale::ended(cfg, id, "Stopped. What was done is kept.");
             }
             // A chat's leg waiting its turn: the chat says it stopped.
             if let Work::Agent { chat } = &work {

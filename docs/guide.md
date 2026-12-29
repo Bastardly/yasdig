@@ -1121,6 +1121,52 @@ Generate reads every part in one run. Each part has its own seed, so *Redo* on a
 with a new seed is another reading of the same words. More parts, the ×, Download,
 *Save to output* and Enlarge work as on any shot; Enlarge sharpens each picture once.
 
+## Story
+
+The **Story** tab turns a written story into a video: a voice reads it word for word, and
+the picture changes with every paragraph, or every 3–4 seconds (**Pictures change**). It needs an image model, an
+**agent model** (it finds the cast and describes the pictures) and a **voice model**, all
+from the Models tab. An image model that takes references keeps faces most alike; the
+list says which do. The Image tab isn't touched: pictures use the model's own saved
+settings. **LoRAs** under the model draw every picture and every new cast member in one
+look (a trigger word goes in the style); the model's Turbo LoRA is used beside them.
+
+One amber button does the next step, and it stops twice for you:
+
+1. **Find the cast.** Paste the story, say the style ("watercolour"), press the button.
+   Anyone the story names who is already on your Cast tab is used as they are; the rest
+   are described and drawn. **Check them here**: change a name or look, draw again, pick
+   an earlier try, swap in or add someone. *Approve* saves the new ones to your Cast tab.
+   *Draw again* works on a saved one too, in this story's style and LoRAs: its picture on
+   the Cast tab changes only when you press *Use new picture*.
+2. **Read the story.** The voice reads it, and it is cut at each paragraph (one of a word or two
+   shares the next one's picture; split a long one with *More…*), or every 3–4 seconds
+   where sentences and clauses end. Changing this later reads nothing again, and the
+   pictures you had come back if you change it back.
+   Each picture gets a description (how it is framed, what happens, the place around it
+   and its light, and anything that no longer looks as the cast says), and three spread over the story are drawn to show the
+   look. **Check them here**: every description can be edited, its cast ticked, two
+   pictures joined or one split. The button says how many are left and about how long
+   they take.
+3. **Draw.** Small and quick, one after another; other jobs get their turn between them.
+   *Stop* keeps every finished picture and the button goes on from there. The story can
+   be played while it is being drawn.
+4. **Escalate.** *Redraw* what you don't like, or all of them after changing the style or LoRAs (earlier versions stay behind the ‹ ›),
+   **Mark** several to redraw them together or have their descriptions written again,
+   and mark the ones worth more to run **Hi-res** (drawn again at twice the size) or
+   **Enlarge** (sharpened up, seconds each) on the marked ones, or on all.
+
+**Download** makes an MP4 or WebM in your browser at any stage. An undrawn picture shows
+the one before it. Pictures fade into each other in 0.3 s unless *Fade between pictures* is
+off.
+
+The times inside a sentence are estimated from its letters, since the voice models don't
+say when each word is spoken, so a picture can change slightly early or late. Editing the
+story later reads only the changed sentences again and keeps the pictures whose words are
+the same. A story takes up to 30,000 characters and ten cast members. Stories live in
+`user/stories/`, and their pictures stay out of the Image tab's *Current*; *Save picture
+to Outputs* copies one out.
+
 ## The agent
 
 The **Assistant** panel (on the Image and Video tabs' rails) is a chat with a small

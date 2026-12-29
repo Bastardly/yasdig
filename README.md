@@ -199,6 +199,8 @@ it serves; delete from there, and keep a note on any model behind its blue *i*.
 - **Cast:** characters, places and props saved under a name, with their look in words,
   a picture (a turnaround sheet for a character) and a voice. Name them in a prompt, a
   clip's shots or a film.
+- **Story:** paste a story and get it back as a narrated video, its cast and pictures
+  drawn for you, with a stop to check each before the long draw.
 - **Enhance:** one press writes your few words out in full for the model you picked —
   a picture's look and light, a shot's action, camera and sound.
 - **Assistant:** a local agent in the Image and Video tabs that writes prompts,

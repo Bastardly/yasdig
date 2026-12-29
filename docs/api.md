@@ -767,6 +767,41 @@ answers when its try is drawn.
   gallery; deleted from Outputs, it is copied again under a new stem. 404 when the entry
   has no such file.
 
+### Stories
+
+The Story tab's (`user/stories/{id}/`, `src/tale/`). Every route answers at once; the
+work is queued (kind `story`), a step at a time. A POST answers the whole story unless
+noted, and 400 with the reason when it can't be done. While a story's job is on the
+queue, what it works from (text, voice, cast, cuts) can't be changed.
+
+- `GET /stories` — `[{id, title, created_ms, beats, drawn, cover}]`, newest first.
+- `GET /stories/options` — `{voices: [{name, label, languages}], agent}`.
+- `GET /stories/{id}` — the story: its settings, `cast`, `beats` (each with `start`
+  seconds, `text`, `prompt`, `cast`, `pics`, `shown`, `marked`), `total` seconds, `stale`
+  (the text or voice changed since it was read), `run` while it is worked on, `note` (why
+  the last run ended early), `draft_ms` and `hires_ms` (the middle time of a picture).
+- `GET /stories/{id}/narration.wav`, `/stories/{id}/pics/{beat}-{n}.jpg` and `-t.jpg`
+  (thumbnail).
+- `POST /stories/new`, `/stories/save` — any of `title, text, style, model, loras, aspect,
+  pace (`paragraph` or `quick`),
+  voice_model, language` (`save` with `id`).
+- `POST /stories/voice` — `{id, stem?, label?}`: a sound in Outputs to read in; none is
+  the model's own voice.
+- `POST /stories/run` — `{id, what, beats?, name?}`. `what`: `cast`, `member` (one more
+  try of `name`), `beats` (read, cut, describe, three test pictures), `draw`, `hires` or
+  `enlarge`; no `beats` is every picture it fits.
+- `POST /stories/member` — `{id, name, rename?, look?, kind?, pick?, cast_id?, remove?}`;
+  an empty `name` adds one.
+- `POST /stories/member-settle` — `{id, name, keep_new}`: a saved member redrawn by
+  `member` takes the try shown as its cast picture, or drops its tries.
+- `POST /stories/approve-cast` — `{id}`: saves the drafts to the cast and queues `beats`.
+- `POST /stories/beat` — `{id, beat, prompt?, cast?, shown?, marked?}`.
+- `POST /stories/join`, `split`, `reread` — `{id, beat}`: join to the one before, cut in
+  two, read its sentences again.
+- `POST /stories/rewrite` — `{id, beats?}`: those descriptions (or all) written again.
+- `POST /stories/output` — `{id, beat}` → `{stem}`: the picture, copied to Outputs.
+- `POST /stories/delete` — `{id}` → `{deleted}`. Unsaved cast drafts go with it.
+
 ### The agent
 
 The Assistant panels' chats (`work/chats/{id}/`, starred ones in `user/favorite_chats/`),

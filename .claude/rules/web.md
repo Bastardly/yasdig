@@ -66,6 +66,7 @@ only `js/app.js`.
 | `outputs.js` | `fetchOutputs`, `outputGrid`, Outputs tab |
 | `cast.js` / `casteditor.js` | Cast tab, `castTile`; the cast editor (`openCastEditor`, `KIND_LABEL`) |
 | `castpicks.js` / `castnames.js` | the Image tab's Cast row (`castPayload`, `setCastPicks`); which names a prompt uses, pure |
+| `tale.js` / `storytime.js` | Story tab; its pure half (what a moment shows, the next step), tested |
 | `video.js` / `player.js` | Video tab; canvas frame player, `renderClip` |
 | `shots.js` | which Shots rows the clip on the stage has (`shotState`) |
 | `clipview.js` / `export.js` | the clip dialog; Download's WebCodecs encode |

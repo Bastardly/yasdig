@@ -65,6 +65,9 @@ pub enum Kind {
     Cast,
     /// A prompt rewritten by the agent's model (`agent::enhance`). One job.
     Enhance,
+    /// A story's cast, reading, pictures or passes (`crate::tale`), a step at
+    /// a time like an agent's leg.
+    Story,
 }
 
 impl Kind {
@@ -77,7 +80,13 @@ impl Kind {
     /// Handed out a step at a time — a run's images, an agent's steps — and
     /// settled with [`Queue::image_done`] or ended with [`Queue::finish`].
     pub fn is_stepped(self) -> bool {
-        self.is_run() || self == Kind::Agent
+        self.is_run() || self.is_leg()
+    }
+
+    /// Work whose length only it knows, giving way between steps; a Stop
+    /// kills the step in flight and ends it.
+    fn is_leg(self) -> bool {
+        matches!(self, Kind::Agent | Kind::Story)
     }
 }
 
@@ -321,7 +330,7 @@ impl<T: Clone> Queue<T> {
         // has nothing next, and gives way between steps like a loop.
         let total = match kind {
             k if k.is_run() => total.map(|n| n.max(1)),
-            Kind::Agent => None,
+            Kind::Agent | Kind::Story => None,
             _ => Some(1),
         };
         let entry = Entry {
@@ -493,7 +502,7 @@ impl<T: Clone> Queue<T> {
             }
             // An agent turn is the length of a reply: killed, not waited out,
             // and marked so the worker ends the leg rather than going on.
-            if e.kind == Kind::Agent {
+            if e.kind.is_leg() {
                 e.stopping = true;
                 kill();
                 return Stopped::Stopping;

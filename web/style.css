@@ -644,6 +644,44 @@ input[type=number] { font-family: var(--font-num); font-variant-numeric: tabular
 .chatgrid button.sel .chatthumb { filter: sepia(1) saturate(3) hue-rotate(-40deg) brightness(.85); }
 #picker .wigrid img { height: var(--thumb-h-pick); }
 
+/* ============================ Story ============================ */
+
+/* The Story tab: its controls column, and beside it the player over the cast
+   and the pictures, each a grid of cards. */
+.stmain { flex: 3 1 var(--col-result); display: grid; gap: var(--sp-5); grid-template-columns: minmax(0, 1fr); }
+.stpickrow { margin-top: 0; }
+.stpickrow select { flex: 1; min-width: 0; }
+.stscreen { display: grid; place-items: center; min-height: var(--thumb-h); background: var(--ink-900); border-radius: var(--r-sm); }
+.stscreen img { width: 100%; max-height: 62vh; object-fit: contain; display: block; cursor: pointer; grid-area: 1 / 1; }
+.stscreen img[hidden] { display: none; }
+.stcaption { margin: var(--sp-3) 0 0; min-height: calc(2em * var(--lh-body)); text-align: center; }
+.stbar { align-items: center; }
+.stbar input[type=range] { flex: 1; padding: 0; accent-color: var(--state); }
+.stbar select { width: auto; }
+.stbar .sub { margin: 0; }
+.stbar label.checks { display: inline-flex; align-items: center; gap: var(--sp-1); margin: 0; }
+.stbar label.checks input { width: auto; padding: 0; accent-color: var(--state); }
+.wihead > .sub { margin: 0; }
+#stbeatscard .wihead { flex-wrap: wrap; }
+.stadd { width: auto; margin-left: auto; }
+.stgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--story-card), 1fr)); gap: var(--sp-4); margin-top: var(--sp-3); }
+.stcard { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; padding: var(--sp-2); border: var(--line); border-radius: var(--r-md); }
+.stcard.active { border-color: var(--state); }
+.stcard [hidden] { display: none; }
+.stcard img { width: 100%; height: auto; display: block; border-radius: var(--r-sm); }
+#stcast .stcard > img { height: var(--thumb-h); object-fit: contain; background: var(--ink-900); }
+.stcard .btnrow { margin-top: 0; flex-wrap: wrap; align-items: center; }
+.stcard .btnrow select { flex: 1; width: auto; min-width: 0; }
+.stcard .sub { margin: 0; }
+.stthumb { display: block; width: 100%; }
+.stnopic { display: grid; place-items: center; min-height: var(--thumb-h-pick); background: var(--ink-800); color: var(--text-dim); font-size: var(--fs-sm); border-radius: var(--r-sm); }
+.sthead { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.sttries .btn { padding: 0 var(--sp-2); }
+.stsaid { margin: 0; font-size: var(--fs-sm); }
+.stwho { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.stcard label.checks { display: inline-flex; align-items: center; gap: var(--sp-1); margin: 0; }
+.stcard label.checks input { width: auto; padding: 0; accent-color: var(--state); }
+
 /* ============================ Cast ============================ */
 
 /* A cast tile: the picture, and the name and kind under it — a library is

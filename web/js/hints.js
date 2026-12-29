@@ -263,6 +263,13 @@ const HELP = [
         + 'a little less fine detail and variety. '
         + 'Off puts the model’s own steps and CFG back. The choice is remembered '
         + 'per model in this browser.' },
+  { ids: ['stloras'],
+    text: 'Small files from models/loras/ that patch the image model: with a '
+        + 'style LoRA, every picture and every new cast member is drawn in one '
+        + 'look. Each has to be made for the model picked above. Strength 1 is '
+        + 'what it was trained at; lower is a hint of it. If the LoRA has a '
+        + 'trigger word, write it in the style above. Hi-res keeps the LoRAs a '
+        + 'picture was drawn with; pictures already drawn change when redrawn.' },
   { ids: ['loras'],
     text: 'Small files that patch the checkpoint’s weights — a style, a '
         + 'character, a 4-step distillation. They come from models/loras/, and '

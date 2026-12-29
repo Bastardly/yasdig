@@ -22,6 +22,7 @@ import { initBusy } from './busy.js';
 import { initWorkItems, loadWorkItems, markGrid } from './workitems.js';
 import { initOutputs, loadOutputs } from './outputs.js';
 import { initCast, loadCast } from './cast.js';
+import { hideStory, initStory, loadStory } from './tale.js';
 import { initCastEditor } from './casteditor.js';
 import { initVideo, layoutVideoTab } from './video.js';
 import { initAssistants, mountAssistant } from './assistant.js';
@@ -65,6 +66,7 @@ function showTab(name) {
   $('tab-outputs').hidden = name !== 'outputs';
   $('tab-cast').hidden = name !== 'cast';
   $('tab-video').hidden = name !== 'video';
+  $('tab-story').hidden = name !== 'story';
   $('tab-models').hidden = name !== 'models';
   $('tab-settings').hidden = name !== 'settings';
   // A hidden workspace has no size: its panels are placed once it shows.
@@ -74,6 +76,8 @@ function showTab(name) {
   if (name === 'models') layoutModelsTab();
   // Re-read on entry: a storyboard or another browser tab may have added one.
   if (name === 'cast') loadCast();
+  if (name === 'story') loadStory();
+  else hideStory();
   // Nothing is playing on a tab nobody is looking at. A 24 fps canvas timer is
   // cheap but it is not free, and it would go on redrawing all night.
   if (name !== 'video') stopPlayback();
@@ -198,6 +202,7 @@ initOutputs();
 initCast();
 // After initViewer(): Refine & adjust's *Save as cast* is its button.
 initCastEditor();
+initStory();
 initVideo();
 // After both tabs, whose panels they are: the Image tab's controls are an
 // Image chat's settings.

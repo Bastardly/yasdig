@@ -179,6 +179,11 @@ impl Retained {
     }
 
     /// The slot an entry is in, so an escalation lands back where it was.
+    /// The unfiltered file of a live image, to copy out before its slot moves on.
+    pub fn raw_path(&self, id: u64) -> Option<PathBuf> {
+        self.live.get(&id).map(|l| l.pending.raw.clone())
+    }
+
     pub fn slot_of(&self, id: u64) -> Slot {
         self.live.get(&id).and_then(|l| l.slot).unwrap_or(Slot::Image)
     }
@@ -4754,12 +4759,38 @@ impl Display {
             }
         }
 
+        self.open_fresh(id, &stored, item, slot, Some(work_id.to_string()), edits_protected)
+    }
+
+    /// A picture kept outside the archive (a story's, `crate::tale`), live in
+    /// `Slot::Agent` so passes can run on it: `raw` its unfiltered file, copied
+    /// in (invariant 8), `item` the record it was made with. No work item, so
+    /// nothing done to it is written to one.
+    pub fn open_file(&mut self, raw: &Path, mut item: WorkItem) -> Result<GenResult> {
+        for note in self.cfg.refit_parts(&mut item.profile) {
+            eprintln!("[yasdig] reopening {}: {note}", raw.display());
+        }
+        item.profile.exists = item.profile.missing().is_empty();
+        let id = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
+        self.open_fresh(id, raw, item, Slot::Agent, None, false)
+    }
+
+    /// `stored` as a live entry with nothing done to it yet.
+    fn open_fresh(
+        &mut self,
+        id: u64,
+        stored: &Path,
+        item: WorkItem,
+        slot: Slot,
+        work_id: Option<String>,
+        edits_protected: bool,
+    ) -> Result<GenResult> {
         let mut scratch = Scratch::default();
         let raw = scratch.path(self.scratch.join(format!("{id}-0-raw.png")));
         let display = scratch.path(self.scratch.join(format!("{id}-0-full.png")));
 
         let t = Instant::now();
-        std::fs::copy(&stored, &raw)
+        std::fs::copy(stored, &raw)
             .with_context(|| format!("reopening {}", stored.display()))?;
         // Filters start where the model says again, exactly as a fresh generate
         // does — the archived image is unsharpened, so there is nothing to undo.
@@ -4786,7 +4817,7 @@ impl Display {
             typed_prompt: item.typed_prompt,
             typed_negative: item.typed_negative,
             seed: item.seed,
-            work_id: Some(item.id),
+            work_id,
             // Restored from the sidecar, so reopening an image-to-image
             // generation puts its source back rather than quietly forgetting
             // where the picture came from.

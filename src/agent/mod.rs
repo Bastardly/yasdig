@@ -310,7 +310,7 @@ fn end_stopped(store: &ChatStore, id: &str) {
     });
 }
 
-fn rand_seed() -> u64 {
+pub(crate) fn rand_seed() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(chat::now_ms() as u128);
@@ -552,7 +552,7 @@ fn cast_try(engine: &mut Engine, store: &ChatStore, chat: &chat::Chat) -> Result
         Ok(())
     })?;
     let turnaround = want.kind == chat::MemberKind::Character && model.references;
-    crate::cast::draw(engine, &DrawRequest { id: id.clone(), fields, turnaround })?;
+    crate::cast::draw(engine, &DrawRequest { id: id.clone(), fields, turnaround, style: String::new(), loras: Vec::new() })?;
     let e = casts.load(&id)?;
     let t = e.tries.last().ok_or_else(|| anyhow!("the try didn't land"))?;
     let png = std::fs::read(casts.try_path(&id, t.n, false)?)?;
@@ -1018,7 +1018,7 @@ fn picture_output(cfg: &Config, store: &ChatStore, chat_id: &str, p: &ImageRef) 
 /// schedule goes only with the LoRA's own steps. A chat begun on the Image
 /// tab's whole body (before chats started from the model alone) carries its
 /// own `loras` and is left as it is.
-pub(super) fn with_turbo(cfg: &Config, settings: &mut serde_json::Value) {
+pub(crate) fn with_turbo(cfg: &Config, settings: &mut serde_json::Value) {
     let Some(obj) = settings.as_object_mut() else { return };
     if obj.contains_key("loras") {
         return;
@@ -1033,6 +1033,25 @@ pub(super) fn with_turbo(cfg: &Config, settings: &mut serde_json::Value) {
     if let (Some(s), true) = (&l.turbo.sigmas, own_steps) {
         obj.insert("sigmas".into(), s.clone().into());
     }
+}
+
+/// `loras` onto `settings` that name none, beside the Turbo [`with_turbo`]
+/// would have added: a list of any kind stops it, so without this a style
+/// LoRA would silently cost the model its few-step one. The Turbo file picked
+/// by hand goes at the strength picked, not twice.
+pub(crate) fn with_loras(cfg: &Config, settings: &mut serde_json::Value, loras: &[crate::config::LoraRef]) {
+    if loras.is_empty() {
+        return;
+    }
+    with_turbo(cfg, settings);
+    add_loras(settings, loras);
+}
+
+fn add_loras(settings: &mut serde_json::Value, loras: &[crate::config::LoraRef]) {
+    let mut all: Vec<serde_json::Value> = settings["loras"].as_array().cloned().unwrap_or_default();
+    all.retain(|l| !loras.iter().any(|x| l["name"] == x.name.as_str()));
+    all.extend(loras.iter().map(|l| serde_json::json!(l)));
+    settings["loras"] = all.into();
 }
 
 /// The pass a critique asked for, on its keeper.
@@ -1179,6 +1198,12 @@ mod tests {
         let crate::Start::Generate(req) = plan.start else { panic!("a generate") };
         assert_eq!(req.template, "sdxl");
         assert_eq!((req.steps, req.cfg_scale, req.width, req.height), (None, None, None, None));
+        let pick = |n: &str, strength| crate::config::LoraRef { name: n.into(), strength };
+        let mut s = serde_json::json!({ "template": "m", "loras": [{ "name": "turbo.safetensors", "strength": 1.0 }] });
+        super::add_loras(&mut s, &[pick("ink.safetensors", 0.5), pick("turbo.safetensors", 0.5)]);
+        let got = s["loras"].as_array().unwrap();
+        assert_eq!(got.len(), 2, "beside the Turbo, which isn't put on twice: {got:?}");
+        assert_eq!((got[1]["name"].as_str(), got[1]["strength"].as_f64()), (Some("turbo.safetensors"), Some(0.5)));
         assert!(req.loras.is_none(), "no LoRA list: the profile's, and Turbo's to add");
     }
 

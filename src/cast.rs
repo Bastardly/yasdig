@@ -598,6 +598,12 @@ pub struct DrawRequest {
     /// first, and the picture drawn from it, so the two are one person.
     #[serde(default)]
     pub turnaround: bool,
+    /// A look every picture shares, after the member's own (a story's style).
+    #[serde(default)]
+    pub style: String,
+    /// LoRAs to draw with, beside the model's Turbo (a story's).
+    #[serde(default)]
+    pub loras: Vec<crate::config::LoraRef>,
 }
 
 /// One try, drawn and kept in the entry's `tries/`: the entry as it is now.
@@ -616,7 +622,8 @@ pub fn draw(engine: &mut Engine, req: &DrawRequest) -> Result<String> {
     if f.look.trim().is_empty() {
         bail!("describe it first: it is drawn from its look");
     }
-    let settings = json!({ "template": model });
+    let mut settings = json!({ "template": model });
+    crate::agent::with_loras(&cfg, &mut settings, &req.loras);
     let size = crate::agent::board_size(&cfg, &settings, aspect(f.kind));
     // Kept at full size, from the work item's archived (unsharpened) PNG.
     let items = crate::workitems::Store::new(&cfg.base_dir.join("work"), &cfg.user_dir());
@@ -630,17 +637,18 @@ pub fn draw(engine: &mut Engine, req: &DrawRequest) -> Result<String> {
     let (picture, sheet_png, seed, words) = if sheet {
         let who = f.look.trim();
         let sheet_size = crate::agent::board_size(&cfg, &settings, 2.0);
-        let s = crate::agent::draw_one(engine, &settings, &format!("{} {who}", crate::agent::SHEET), sheet_size, &[], Vec::new())?;
+        let with = |what: &str| crate::agent::with_look(&format!("{what} {who}"), &req.style);
+        let s = crate::agent::draw_one(engine, &settings, &with(crate::agent::SHEET), sheet_size, &[], Vec::new())?;
         let sheet_png = bytes(&s);
         // The picture follows the sheet, which has to be a file to be one.
         let staged = crate::pipeline::scratch_dir(&cfg.base_dir.join("work")).join(format!("cast-{}-sheet.png", req.id));
         std::fs::write(&staged, &sheet_png)?;
-        let front = crate::agent::draw_one(engine, &settings, &format!("{} {who}", crate::agent::FRONT), size, &[], vec![staged.clone()]);
+        let front = crate::agent::draw_one(engine, &settings, &with(crate::agent::FRONT), size, &[], vec![staged.clone()]);
         let _ = std::fs::remove_file(&staged);
         let front = front?;
         (bytes(&front), Some(sheet_png), front.seed, who.to_string())
     } else {
-        let words = derived_prompt(f.kind, &f.look);
+        let words = crate::agent::with_look(&derived_prompt(f.kind, &f.look), &req.style);
         let r = crate::agent::draw_one(engine, &settings, &words, size, &[], Vec::new())?;
         (bytes(&r), None, r.seed, words)
     };

@@ -155,7 +155,7 @@ pub fn pieces(text: &str) -> Vec<String> {
 
 /// A sentence as parts no longer than the cap: itself, else its clauses,
 /// else runs of words.
-fn fit(sentence: &str) -> Vec<String> {
+pub(crate) fn fit(sentence: &str) -> Vec<String> {
     if sentence.chars().count() <= PIECE_CHARS {
         return vec![sentence.to_string()];
     }
@@ -184,7 +184,7 @@ fn fit(sentence: &str) -> Vec<String> {
 
 /// Split after any of `marks` followed by a space (closing quotes and
 /// brackets stay with their sentence), trimmed, empties dropped.
-fn split_after(text: &str, marks: &[char]) -> Vec<String> {
+pub(crate) fn split_after(text: &str, marks: &[char]) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut start = 0;

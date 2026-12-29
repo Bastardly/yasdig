@@ -52,7 +52,7 @@ export const queueChanged = observable(null);
 // What the dialog calls each kind of job. The server's names are the keys.
 const KINDS = {
   generate: 'Generate', img2img: 'Image to image', refine: 'Refine', hires: 'Hi-res', redraw: 'Refine area', upscale: 'Upscale', edit: 'Edit', extend: 'Extend',
-  video: 'Video', enlarge: 'Enlarge frames', convert: 'Convert', merge: 'Merge', bake: 'Bake LoRAs', agent: 'Agent', cast: 'Cast', enhance: 'Enhance',
+  video: 'Video', enlarge: 'Enlarge frames', convert: 'Convert', merge: 'Merge', bake: 'Bake LoRAs', agent: 'Agent', cast: 'Cast', enhance: 'Enhance', story: 'Story',
 };
 const isRun = (j) => j.kind === 'generate' || j.kind === 'img2img';
 
@@ -124,7 +124,7 @@ function jobTitle(j) {
 // The dialog's third column. "(4/8)" counts the image in flight, so a run's
 // first image reads 1/8 rather than 0/8.
 function status(j) {
-  if (j.state === 'stopping') return 'Stopping after this image';
+  if (j.state === 'stopping') return j.kind === 'story' ? 'Stopping' : 'Stopping after this image';
   if (j.state === 'queued') {
     if (!isRun(j)) return 'Queued';
     return j.total === null ? 'Queued · until stopped' : `Queued · ${j.total} image${j.total > 1 ? 's' : ''}`;
@@ -304,7 +304,7 @@ export async function pollJobs() {
     const text = progressText();
     // All three tabs' readouts: they report the same worker, and only one of
     // them is ever visible.
-    for (const id of ['prog', 'vprog', 'gmprog', 'rdprog', 'ceprog']) $(id).textContent = text;
+    for (const id of ['prog', 'vprog', 'gmprog', 'rdprog', 'ceprog', 'stprog']) $(id).textContent = text;
     drawPreview();
     drawVideoPreview();
     drawButton();
@@ -338,7 +338,7 @@ export async function stopJob(id, ask = false) {
       ? `Remove "${what}" from the queue?`
       : isRun(j)
         ? `Stop "${what}"?\n\nThe image being made now is finished first, with its after-each passes.`
-        : `Stop "${what}" now?\n\nWhat it has made so far is thrown away.`;
+        : `Stop "${what}" now?\n\n${j.kind === 'story' ? 'The step it is on is thrown away; everything before it is kept.' : 'What it has made so far is thrown away.'}`;
     if (!confirm(msg)) return;
   }
   $('jobserr').textContent = '';

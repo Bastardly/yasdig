@@ -202,6 +202,9 @@ export function loraPicker({ rows, add, family = () => null, onChange = () => {}
     // with its `turbo` settings — or undefined.
     turboFor: (fam) => available.find((l) => l.turbo && l.usable && fits(l, fam)),
 
+    // Whether the file is on disk and usable: what `set` keeps.
+    exists: (name) => available.some((a) => a.name === name && a.usable),
+
     has: (name) => picked.some((p) => p.name === name),
 
     // Drop every picked speed LoRA that doesn't fit `fam`: the Turbo switch

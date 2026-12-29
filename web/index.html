@@ -16,6 +16,7 @@
     <h1 title="Yet Another Stable Diffusion Image Generator">YASDIG</h1>
     <button type="button" class="btn btn-choice tab active" data-tab="image">Image</button>
     <button type="button" class="btn btn-choice tab" data-tab="video">Video</button>
+    <button type="button" class="btn btn-choice tab" data-tab="story">Story</button>
     <button type="button" class="btn btn-choice tab" data-tab="outputs">Outputs</button>
     <button type="button" class="btn btn-choice tab" data-tab="cast">Cast</button>
     <button type="button" class="btn btn-choice tab" data-tab="models">Models</button>
@@ -635,6 +636,94 @@
     <div class="sub">user/cast/ — someone or something to keep the same from picture to picture. Use them by name in a prompt.</div>
     <div id="cterr" class="err"></div>
     <div id="ctgrid" class="wigrid castgrid"></div>
+  </div>
+  </div>
+
+  <!-- ==================== Story ==================== -->
+  <!-- A written story made into a narrated picture story (`tale.js`,
+       `src/tale/`): what it is made from on the left with the one button that
+       does the next step, then the player, the cast and the pictures. -->
+  <div class="layout" id="tab-story" hidden>
+  <div class="card col-controls">
+    <label for="stpick">Story</label>
+    <div class="btnrow stpickrow"><select id="stpick"></select>
+      <button type="button" id="stdelete" class="btn btn-danger" hidden>Delete</button></div>
+    <label for="sttitle">Title</label>
+    <input type="text" id="sttitle" maxlength="80">
+    <label for="sttext">The story</label>
+    <textarea id="sttext" rows="14" placeholder="Paste or write it here. It is read aloud word for word."></textarea>
+    <div class="sub" id="stwords"></div>
+    <label for="ststyle">Style of every picture</label>
+    <input type="text" id="ststyle" maxlength="400" placeholder="watercolour, soft morning light">
+    <label for="stmodel">Image model</label>
+    <select id="stmodel"></select>
+    <label data-help="stloras">LoRAs</label>
+    <div id="stloras"></div>
+    <button type="button" id="stloraadd" class="btn spaced">+ Add LoRA</button>
+    <div class="sub" id="stturbo" hidden></div>
+    <label for="staspect">Shape</label>
+    <select id="staspect">
+      <option value="16:9">Wide, 16:9</option><option value="9:16">Tall, 9:16</option>
+      <option value="1:1">Square</option><option value="4:3">4:3</option>
+    </select>
+    <label for="stpace">Pictures change</label>
+    <select id="stpace">
+      <option value="paragraph">With every paragraph</option>
+      <option value="quick">Every 3–4 seconds</option>
+    </select>
+    <label for="stvoice">Voice model</label>
+    <select id="stvoice"></select>
+    <div id="stlangrow" hidden><label for="stlang">Language</label><select id="stlang"></select></div>
+    <span class="grouphead">Read in the voice of</span>
+    <div class="sub" id="stspeaker"></div>
+    <div class="btnrow">
+      <button type="button" id="stspeakerpick" class="btn">Choose…</button>
+      <button type="button" id="stspeakerup" class="btn">Upload…</button>
+      <button type="button" id="stspeakernone" class="btn" hidden>Use the model’s own</button>
+    </div>
+    <div class="dock">
+      <div class="sub" id="stnoagent" hidden>This needs an agent model to write the pictures: Models → Agent models.</div>
+      <div class="sub" id="sthint"></div>
+      <div class="sub" id="strun"></div>
+      <div class="sub" id="stprog"></div>
+      <button type="button" id="stgo" class="btn btn-run btn-block"></button>
+      <button type="button" id="ststop" class="btn btn-danger btn-block" hidden>Stop</button>
+      <details class="fold previewfold" open><summary>Preview</summary><img class="livepreview" alt="The picture being drawn" hidden></details>
+      <div class="err" id="stnote"></div>
+      <div class="err" id="sterr"></div>
+    </div>
+  </div>
+  <div class="stmain">
+    <div class="card" id="stplayer" hidden>
+      <div class="stscreen"><img id="stshow" alt="" hidden><img id="stshow2" alt="" hidden><span class="sub" id="stshownone">No pictures yet; the narration can be played</span></div>
+      <p class="stcaption" id="stcaption"></p>
+      <div class="btnrow stbar">
+        <button type="button" id="stplay" class="btn btn-icon"></button>
+        <input type="range" id="stseek" min="0" max="1" step="0.05" value="0" aria-label="Place in the story">
+        <span class="meta" id="sttime"></span>
+      </div>
+      <div class="btnrow stbar">
+        <select id="stfmt" aria-label="Download format"></select>
+        <label class="checks"><input type="checkbox" id="stfade" checked> Fade between pictures</label>
+        <button type="button" id="stdl" class="btn">Download</button>
+        <button type="button" id="stdlstop" class="btn" hidden>Cancel</button>
+        <span class="sub" id="stdlnote"></span>
+      </div>
+      <audio id="staudio" preload="auto"></audio>
+    </div>
+    <div class="card" id="stcastcard" hidden>
+      <div class="wihead"><b>Cast</b> <span class="sub" id="stcastsum"></span>
+        <select id="stcastadd" class="stadd" aria-label="Add to the cast"></select></div>
+      <div class="stgrid" id="stcast"></div>
+    </div>
+    <div class="card" id="stbeatscard" hidden>
+      <div class="wihead"><b>Pictures</b> <span class="sub" id="stbeatsum"></span>
+        <button type="button" id="strewrite" class="btn"></button>
+        <button type="button" id="stredraw" class="btn"></button>
+        <button type="button" id="sthires" class="btn"></button>
+        <button type="button" id="stenlarge" class="btn"></button></div>
+      <div class="stgrid" id="stbeats"></div>
+    </div>
   </div>
   </div>
 

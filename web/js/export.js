@@ -109,6 +109,32 @@ async function canOpus(channels) {
 
 const bytesOf = (d) => (ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d)).slice();
 
+// The frames of a clip, each `VideoFrame`-ready. A picture held over many
+// frames (a story's) is one URL again and again: fetched and scaled once. A
+// frame may also be `{ url, over, mix }`, two pictures part-way through a fade.
+function frameReader(w, h, signal) {
+  const held = new Map();
+  let ctx = null;
+  const drop = (keep) => {
+    for (const [url, bmp] of held) if (!keep.includes(url)) { bmp.close(); held.delete(url); }
+  };
+  return {
+    async get(next) {
+      const urls = typeof next === 'string' ? [next] : [next.url, next.over];
+      drop(urls);
+      for (const u of urls) if (!held.has(u)) held.set(u, await bitmap(u, w, h, signal));
+      if (urls.length === 1) return held.get(next);
+      ctx ??= new OffscreenCanvas(w, h).getContext('2d');
+      ctx.globalAlpha = 1;
+      ctx.drawImage(held.get(next.url), 0, 0);
+      ctx.globalAlpha = next.mix;
+      ctx.drawImage(held.get(next.over), 0, 0);
+      return ctx.canvas;
+    },
+    close() { drop([]); },
+  };
+}
+
 async function bitmap(url, w, h, signal) {
   const r = await fetch(url, { signal });
   if (!r.ok) throw new Error(`a frame could not be read (${r.status})`);
@@ -163,7 +189,8 @@ async function encodeSound(url, seconds, signal, onChunk) {
   return { sampleRate: 48000, channels, preSkip };
 }
 
-// Encode the clip. `frameUrl(k)` for k < `frames`; `audioUrl` or null.
+// Encode the clip. `frameUrl(k)` for k < `frames` (a URL, or for anything but a
+// GIF a fade, as `frameReader` takes); `audioUrl` or null.
 // Answers `{ blob, note }`; `onProgress(done, total)` as frames go in.
 export async function exportClip({ fmt, frameUrl, frames, fps, width, height, audioUrl, scale = 1, size = 'best', signal, onProgress = () => {} }) {
   const [w, h] = outSize(fmt, width, height, scale);
@@ -194,6 +221,7 @@ export async function exportClip({ fmt, frameUrl, frames, fps, width, height, au
   };
   if (codec.mux === 'avc1') config.avc = { format: 'avc' };
   enc.configure(config);
+  const read = frameReader(w, h, signal);
   try {
     // A keyframe every two seconds: a player can seek, and a cluster or a
     // chunk of the file stays small.
@@ -201,17 +229,17 @@ export async function exportClip({ fmt, frameUrl, frames, fps, width, height, au
     for (let k = 0; k < frames; k++) {
       aborted(signal);
       if (failed) throw failed;
-      const bmp = await bitmap(frameUrl(k), w, h, signal);
+      const bmp = await read.get(frameUrl(k));
       const vf = new VideoFrame(bmp, { timestamp: Math.round((k * 1e6) / fps), duration: Math.round(1e6 / fps) });
       enc.encode(vf, { keyFrame: k % gop === 0 });
       vf.close();
-      bmp.close();
       // Don't run ahead of the encoder: frames waiting in it are whole bitmaps.
       while (enc.encodeQueueSize > 4) await new Promise((r) => setTimeout(r, 5));
       onProgress(k + 1, frames);
     }
     await enc.flush();
   } finally {
+    read.close();
     if (enc.state !== 'closed') enc.close();
   }
   if (failed) throw failed;
