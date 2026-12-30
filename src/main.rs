@@ -574,8 +574,8 @@ fn run(args: &[String]) -> Result<()> {
                             .unwrap_or_else(|| "unknown cause".into());
                         eprintln!("[yasdig] GPU worker caught a panic in job {id}: {why}");
                         worker_queue.abort(id, format!("the GPU worker failed on this job: {why}"));
-                        if let Some(id) = story {
-                            tale::ended(engine.cfg(), &id, &format!("Stopped: the GPU worker failed ({why})."));
+                        if let Some(story) = story {
+                            tale::ended(engine.cfg(), &story, id, &format!("Stopped: the GPU worker failed ({why})."));
                         }
                         if let Some(chat) = agent_chat {
                             let _ = agent::store(engine.cfg()).update(&chat, |c| {
@@ -4058,7 +4058,7 @@ fn handle_stop_job(
                 lock(&lanes.retained).unpin(id);
             }
             if let Work::Story { id } = &work {
-                tale::ended(cfg, id, "Stopped. What was done is kept.");
+                tale::ended(cfg, id, dto.id, "Stopped. What was done is kept.");
             }
             // A chat's leg waiting its turn: the chat says it stopped.
             if let Work::Agent { chat } = &work {

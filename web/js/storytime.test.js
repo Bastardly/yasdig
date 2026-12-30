@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { about, beatAt, clock, nextStep, pictureFor, redrawn, screenAt } from './storytime.js';
+import { about, beatAt, clock, nextStep, pictureFor, redrawn, screenAt, standing } from './storytime.js';
 
 const beat = (start, n = 0) => ({ start, prompt: 'p', shown: n, pics: n ? [{ n }] : [] });
 
@@ -31,6 +31,19 @@ test('redraw takes the undrawn as well, unless some are marked', () => {
   const b = [beat(0, 1), beat(1), { ...beat(2), marked: true }];
   assert.equal(redrawn(b.slice(0, 2)).length, 2);
   assert.deepEqual(redrawn(b).map((x) => x.start), [2], 'a marked one needn\'t be drawn yet');
+});
+
+test('a picture on its way is known, and not offered again', () => {
+  const run = { todo: [{ what: 'draw', beat: 1, begun: true }, { what: 'hires', beat: 1 }, { what: 'member', beat: 0, member: 'Bob' }] };
+  assert.equal(standing(run, 'draw', 1), 'now');
+  assert.equal(standing(run, 'hires', 1), 'waiting');
+  assert.equal(standing(run, 'draw', 2), null);
+  assert.equal(standing(run, 'member', 'Bob'), 'waiting');
+  assert.equal(standing(null, 'draw', 1), null);
+  run.todo.push({ what: 'draw', beat: 1 });
+  assert.equal(standing(run, 'draw', 1), 'waiting', 'once more after this one');
+  const t = { text: 'x', cast: [], cast_found: true, cast_ok: true, stale: false, run, beats: [{ ...beat(0), id: 1, prompt: 'p' }, { ...beat(3), id: 2, prompt: 'p' }] };
+  assert.equal(nextStep(t).label, 'Draw 1 picture');
 });
 
 test('times read as a person says them', () => {

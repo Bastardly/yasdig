@@ -6,7 +6,7 @@ import { queueChanged, soonJobs, stopJob } from './jobs.js';
 import { loraPicker } from './loras.js';
 import { chooseSound } from './source-slot.js';
 import { askForSound } from './sounds.js';
-import { FADE, about, beatAt, clock, nextStep, pictureFor, redrawn, screenAt, shownPic } from './storytime.js';
+import { FADE, about, beatAt, clock, nextStep, pictureFor, redrawn, screenAt, shownPic, standing } from './storytime.js';
 
 // ---- The Story tab --------------------------------------------------------------
 //
@@ -217,7 +217,10 @@ function draw() {
   $('stdelete').hidden = !t;
 
   const next = nextStep(t ?? { text: $('sttext').value });
-  $('stgo').hidden = !!run || !next;
+  // Reading and finding end in a review, so nothing is offered before it; a
+  // redraw under way is no reason to keep the long draw waiting.
+  const steps = run && ['cast', 'beats'].includes(run.what);
+  $('stgo').hidden = !next || (!!run && (steps || next.what !== 'draw'));
   $('stgo').textContent = next?.label ?? '';
   $('stgo').disabled = !next?.act;
   $('sthint').textContent = run ? '' : next?.hint ?? 'Every picture is drawn. Mark the ones worth more and run Hi-res on them, or download the story as it is.';
@@ -292,12 +295,17 @@ function drawCast(run) {
     part(el, 'kind').value = m.kind;
     // One from the library is changed in its own editor: other stories and
     // prompts use it too.
-    for (const p of ['name', 'kind', 'look']) part(el, p).disabled = !!run || !m.draft;
+    const on = standing(run, 'member', m.name);
+    part(el, 'name').disabled = !!run || !m.draft;
+    for (const p of ['kind', 'look']) part(el, p).disabled = !m.draft;
     const fresh = !m.draft && m.shown != null; // redrawn, not yet chosen
     for (const d of ['usenew', 'keepold']) el.querySelector(`[data-do="${d}"]`).hidden = !fresh;
-    el.querySelector('[data-do="redraw"]').textContent = m.picture ? 'Draw again' : 'Draw';
+    el.querySelector('[data-do="redraw"]').textContent = on === 'waiting' ? 'Waiting · Cancel' : on ? 'Drawing… once more?' : m.picture ? 'Draw again' : 'Draw';
     el.querySelector('[data-do="edit"]').hidden = m.draft || fresh;
-    for (const b of el.querySelectorAll('button')) b.disabled = !!run;
+    // Who is in the story holds still while it is worked on; drawing one
+    // doesn't keep the others waiting to be asked for.
+    for (const d of ['edit', 'remove']) el.querySelector(`[data-do="${d}"]`).disabled = !!run;
+    for (const d of ['usenew', 'keepold']) el.querySelector(`[data-do="${d}"]`).disabled = !!on;
   });
 }
 
@@ -312,8 +320,8 @@ function drawBeats(run) {
   for (const [id, word] of [['sthires', 'Hi-res'], ['stenlarge', 'Enlarge']]) {
     const n = marked.length || drafts.length;
     const time = id === 'sthires' ? about(t.hires_ms, n) : '';
-    $(id).textContent = `${word} ${marked.length ? `the ${n} marked` : `all ${n}`}${time ? ` (${time})` : ''}`;
-    $(id).disabled = !!run || !n;
+    $(id).textContent = `${word} ${marked.length ? `the ${n} marked` : `all ${n}`}${time ? ` (${time})` : ''}${id === 'sthires' ? '…' : ''}`;
+    $(id).disabled = !n || t.stale;
   }
   const picked = beats.filter((b) => b.marked).length;
   $('strewrite').textContent = picked ? `Rewrite the ${picked} marked` : 'Rewrite all descriptions';
@@ -322,7 +330,7 @@ function drawBeats(run) {
   // With nothing drawn yet it would be the main button's twin.
   $('stredraw').hidden = !drawn;
   $('stredraw').textContent = picked ? `Redraw the ${picked} marked` : `Redraw all ${beats.length}`;
-  $('stredraw').disabled = !!run || t.stale || again.some((b) => !b.prompt);
+  $('stredraw').disabled = t.stale || again.some((b) => !b.prompt);
   cards($('stbeats'), beats, (b) => b.id, () => `
     <button type="button" class="stthumb" data-do="play" title="Play from here">
       <img data-p="pic" alt="" loading="lazy"><span class="stnopic" data-p="nopic">Not drawn</span></button>
@@ -370,9 +378,14 @@ function drawBeats(run) {
       part(el, 'who').innerHTML = who;
     }
     const again = el.querySelector('[data-do="redraw"]');
-    again.textContent = p ? 'Redraw' : 'Draw';
-    again.disabled = !!run || !b.prompt || t.stale;
-    el.querySelector('[data-do="hires"]').disabled = !!run || p?.kind !== 'draft' || t.stale;
+    const drawing = standing(run, 'draw', b.id);
+    again.textContent = drawing === 'waiting' ? 'Waiting · Cancel' : drawing ? 'Drawing… once more?' : p ? 'Redraw' : 'Draw';
+    again.disabled = drawing !== 'waiting' && (!b.prompt || t.stale);
+    const pass = ['hires', 'enlarge'].map((w) => [w, standing(run, w, b.id)]).find(([, s]) => s) ?? [];
+    const hires = el.querySelector('[data-do="hires"]');
+    hires.dataset.pass = pass[1] === 'waiting' ? pass[0] : '';
+    hires.textContent = pass[1] === 'waiting' ? `${pass[0] === 'hires' ? 'Hi-res' : 'Enlarge'} waiting · Cancel` : pass[1] ? 'Working on it…' : 'Hi-res…';
+    hires.disabled = pass[1] !== 'waiting' && (!!pass[1] || !p || t.stale);
     part(el, 'more').disabled = !!run;
   });
 }
@@ -576,7 +589,10 @@ async function go() {
 async function castClick(el, what) {
   const m = t.cast.find((x) => x.name === el.dataset.key);
   if (!m) return;
-  if (what === 'redraw') await act('run', { what: 'member', name: m.name });
+  if (what === 'redraw') {
+    const waiting = standing(t.run, 'member', m.name) === 'waiting';
+    await act(waiting ? 'unqueue' : 'run', { what: 'member', name: m.name });
+  }
   else if (what === 'usenew' || what === 'keepold') await act('member-settle', { name: m.name, keep_new: what === 'usenew' });
   else if (what === 'remove') {
     if (confirm(`Take ${m.name} out of this story?${m.draft ? '\n\nThe pictures drawn of it here are deleted.' : ''}`)) await act('member', { name: m.name, remove: true });
@@ -593,8 +609,13 @@ async function beatDo(el, what, target) {
   if (!b) return;
   const beat = b.id;
   if (what === 'play') play(b.start);
-  else if (what === 'redraw') await act('run', { what: 'draw', beats: [beat] });
-  else if (what === 'hires') await act('run', { what: 'hires', beats: [beat] });
+  else if (what === 'redraw') {
+    if (standing(t.run, 'draw', beat) === 'waiting') await act('unqueue', { what: 'draw', beat });
+    else await act('run', { what: 'draw', beats: [beat] });
+  } else if (what === 'hires') {
+    if (target.dataset.pass) await act('unqueue', { what: target.dataset.pass, beat });
+    else openHires([b], [beat]);
+  }
   else if (what === 'prev' || what === 'next') {
     const p = b.pics[b.pics.indexOf(shownPic(b)) + (what === 'next' ? 1 : -1)];
     if (p) await act('beat', { beat, shown: p.n });
@@ -615,6 +636,74 @@ async function beatDo(el, what, target) {
 async function pass(what) {
   const marked = t.beats.filter((b) => b.marked && b.pics.length).map((b) => b.id);
   await act('run', { what, beats: marked });
+}
+
+// ---- The Hi-res dialog -----------------------------------------------------------
+//
+// Opens with what this story last used. A blank box is the model's own number,
+// which its placeholder says, so another model brings its own.
+
+let hiresFor = { beats: [], ids: [] };
+
+const num = (id) => ($(id).value.trim() === '' ? null : Number($(id).value));
+const hiresForm = () => ({
+  model: $('sthmodel').value, scale: num('sthscale') ?? 2, steps: num('sthsteps'), strength: num('sthstrength'), cfg: num('sthcfg'),
+});
+
+// `ids` empty is every picture still a draft: the server picks them.
+function openHires(beats, ids) {
+  hiresFor = { beats, ids };
+  const h = t.hires;
+  const short = (v) => (v === null ? '' : String(Math.round(v * 1000) / 1000)); // 32-bit on the server
+  $('sthmodel').innerHTML = `<option value="">The one it was drawn with</option>${
+    models.filter((m) => m.name !== t.model).map((m) => `<option value="${esc(m.name)}">${esc(m.name)} · ${esc(m.family_label)}</option>`).join('')}`;
+  $('sthmodel').value = models.some((m) => m.name === h.model) ? h.model : '';
+  for (const [id, k] of [['sthscale', 'scale'], ['sthsteps', 'steps'], ['sthstrength', 'strength'], ['sthcfg', 'cfg']]) $(id).value = short(h[k]);
+  $('stherr').textContent = '';
+  drawHires();
+  $('sthiresdlg').showModal();
+}
+
+function drawHires() {
+  const n = hiresFor.beats.length;
+  const f = hiresForm();
+  const m = models.find((x) => x.name === (f.model || t.model));
+  $('sthsteps').placeholder = m ? m.hires_steps || m.steps : '';
+  $('sthstrength').placeholder = m?.hires_strength ?? '';
+  $('sthcfg').placeholder = m ? m.hires_cfg_scale ?? m.cfg_scale : '';
+  const b = hiresFor.beats[0];
+  const from = b.pics.find((p) => p.n === shownPic(b).from) ?? shownPic(b);
+  const same = ['model', 'scale', 'steps', 'strength', 'cfg'].every((k) => (typeof f[k] === 'number' ? Math.abs(f[k] - t.hires[k]) < 1e-4 && t.hires[k] !== null : f[k] === t.hires[k]));
+  const time = same ? about(t.hires_ms, n) : '';
+  $('sthsize').textContent = [
+    `${from.width} × ${from.height} becomes ${Math.round(from.width * f.scale)} × ${Math.round(from.height * f.scale)}.`,
+    n > 1 ? (time ? `${n} pictures take ${time}.` : `Try it on one picture first: that also shows how long ${n} take.`) : time && `Takes ${time}.`,
+  ].filter(Boolean).join(' ');
+  $('sthlora').hidden = !f.model || !t.loras.length;
+  $('sthgo').textContent = n > 1 ? `Run Hi-res on ${n} pictures` : 'Run Hi-res';
+}
+
+async function runHires() {
+  const bad = ['sthscale', 'sthsteps', 'sthstrength', 'sthcfg'].map($).find((el) => !el.checkValidity());
+  if (bad) {
+    bad.reportValidity();
+    return;
+  }
+  $('sthgo').disabled = true;
+  try {
+    await send('run', { what: 'hires', beats: hiresFor.ids, hires: hiresForm() });
+    soonJobs();
+    $('sthiresdlg').close();
+  } catch (e) {
+    $('stherr').textContent = String(e.message || e);
+  } finally {
+    $('sthgo').disabled = false;
+  }
+}
+
+function hiresAll() {
+  const marked = t.beats.filter((b) => b.marked && b.pics.length);
+  openHires(marked.length ? marked : t.beats.filter((b) => shownPic(b)?.kind === 'draft'), marked.map((b) => b.id));
 }
 
 async function redraw() {
@@ -710,7 +799,10 @@ export function initStory() {
   });
   $('strewrite').addEventListener('click', rewrite);
   $('stredraw').addEventListener('click', redraw);
-  $('sthires').addEventListener('click', () => pass('hires'));
+  $('sthires').addEventListener('click', hiresAll);
+  $('sthgo').addEventListener('click', runHires);
+  $('sthcancel').addEventListener('click', () => $('sthiresdlg').close());
+  for (const id of ['sthmodel', 'sthscale', 'sthsteps', 'sthstrength', 'sthcfg']) $(id).addEventListener('input', drawHires);
   $('stenlarge').addEventListener('click', () => pass('enlarge'));
 
   $('stplay').addEventListener('click', () => (audio().paused ? play() : audio().pause()));

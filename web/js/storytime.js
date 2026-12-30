@@ -30,6 +30,15 @@ export function redrawn(beats) {
   return marked.length ? marked : beats;
 }
 
+// Where a picture stands in the run's list: 'now', 'waiting' or null. `which`
+// is a beat's id or a cast member's name. Waiting wins: that one can be taken
+// back.
+export function standing(run, what, which) {
+  const mine = (run?.todo ?? []).filter((d) => d.what === what && (what === 'member' ? d.member : d.beat) === which);
+  if (mine.some((d) => !d.begun)) return 'waiting';
+  return mine.length ? 'now' : null;
+}
+
 // How long one picture takes to become the next.
 export const FADE = 0.3;
 
@@ -69,7 +78,7 @@ export function nextStep(t) {
   if (!t.beats.length) return { label: 'Read the story', act: 'run', what: 'beats', hint: '' };
   if (t.stale) return { label: 'Read and cut again', act: 'run', what: 'beats', hint: 'The story, its voice or how often pictures change is new. Only new words are read, and pictures whose words are the same are kept.' };
   if (t.beats.some((b) => !b.prompt)) return { label: 'Write the missing pictures', act: 'run', what: 'beats', hint: 'Some pictures have no description yet.' };
-  const left = t.beats.filter((b) => !b.pics.length).length;
+  const left = t.beats.filter((b) => !b.pics.length && !standing(t.run, 'draw', b.id)).length;
   if (left) {
     const time = about(t.draft_ms, left);
     return { label: `Draw ${left} picture${left > 1 ? 's' : ''}`, act: 'run', what: 'draw',

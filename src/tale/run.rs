@@ -17,15 +17,15 @@ use std::path::PathBuf;
 const READ_AT_ONCE: usize = 40;
 /// The pictures drawn to show the look before the long draw.
 const TESTS: usize = 3;
-/// How much a pass enlarges.
-const PASS_SCALE: f32 = 2.0;
+/// How much Enlarge enlarges.
+const ENLARGE: f32 = 2.0;
 
 /// One step of story `id`'s run. `Ok(true)` goes on, `Ok(false)` ends it.
 pub fn step(engine: &mut Engine, queue: &crate::Jobs, id: &str, job: u64) -> Result<bool> {
     let cfg = engine.cfg().clone();
     const STOPPED: &str = "Stopped. What was done is kept.";
     if queue.stopping(job) {
-        ended(&cfg, id, STOPPED);
+        ended(&cfg, id, job, STOPPED);
         return Ok(false);
     }
     // Deleted while it waited: nothing to do, and nothing to say it on.
@@ -34,19 +34,17 @@ pub fn step(engine: &mut Engine, queue: &crate::Jobs, id: &str, job: u64) -> Res
     match r {
         Ok(true) if !queue.stopping(job) => Ok(true),
         Ok(true) => {
-            ended(&cfg, id, STOPPED);
+            ended(&cfg, id, job, STOPPED);
             Ok(false)
         }
-        Ok(false) => {
-            ended(&cfg, id, "");
-            Ok(false)
-        }
+        // The write that found nothing left has ended the run.
+        Ok(false) => Ok(false),
         Err(_) if queue.stopping(job) => {
-            ended(&cfg, id, STOPPED);
+            ended(&cfg, id, job, STOPPED);
             Ok(false)
         }
         Err(e) => {
-            ended(&cfg, id, &format!("{e:#}"));
+            ended(&cfg, id, job, &format!("{e:#}"));
             Err(e)
         }
     }
@@ -65,33 +63,33 @@ fn one(engine: &mut Engine, queue: &crate::Jobs, t: &Tale, job: u64) -> Result<b
         })?;
         Ok(())
     };
-    match run.what {
-        What::Cast => cast_step(engine, &store, t, &say),
-        What::Member => {
-            say(format!("drawing {}", run.member))?;
-            draw_member(engine, &store, t, &run.member)?;
-            Ok(false)
-        }
-        What::Beats => beats_step(engine, &store, t, &say),
-        What::Draw | What::Hires | What::Enlarge => {
-            let Some(&beat) = run.ids.first() else { return Ok(false) };
-            say(format!("picture {} of {}", run.done + 1, run.total))?;
-            // Joined away or deleted since: on to the next.
-            if let Some(b) = t.beats.iter().find(|b| b.id == beat) {
-                match run.what {
-                    What::Draw => draw(engine, &store, t, b)?,
-                    w => pass(engine, &store, t, b, w)?,
+    // What was asked for by hand comes before the run's own steps. Taken
+    // inside a write: the list can have changed since `t` was read.
+    if !run.todo.is_empty() {
+        let (t, d) = store.update(&t.id, |t| Ok(t.begin()))?;
+        if let (Some(d), Some(run)) = (d, &t.run) {
+            if d.what == What::Member {
+                say(format!("drawing {}", d.member))?;
+                draw_member(engine, &store, &t, &d.member)?;
+            } else {
+                say(format!("picture {} of {}", run.done + 1, run.total))?;
+                // Joined away or deleted since: on to the next.
+                if let Some(b) = t.beats.iter().find(|b| b.id == d.beat) {
+                    match d.what {
+                        What::Draw => draw(engine, &store, &t, b)?,
+                        w => pass(engine, &store, &t, b, w, &d.hires.unwrap_or_default())?,
+                    }
                 }
             }
-            let (_, more) = store.update(&t.id, |t| {
-                let Some(r) = &mut t.run else { return Ok(false) };
-                r.ids.retain(|x| *x != beat);
-                r.done += 1;
-                Ok(!r.ids.is_empty())
-            })?;
-            Ok(more)
         }
+        return Ok(store.update(&t.id, |t| Ok(t.go_on(false)))?.1);
     }
+    let more = match run.what {
+        What::Cast => cast_step(engine, &store, t, &say)?,
+        What::Beats => beats_step(engine, &store, t, &say)?,
+        _ => false,
+    };
+    Ok(more || store.update(&t.id, |t| Ok(t.go_on(true)))?.1)
 }
 
 // ---- The cast ------------------------------------------------------------------
@@ -416,7 +414,7 @@ fn draw(engine: &mut Engine, store: &TaleStore, t: &Tale, b: &Beat) -> Result<()
 }
 
 /// Hi-res or Enlarge, on the unfiltered draft of the picture shown.
-fn pass(engine: &mut Engine, store: &TaleStore, t: &Tale, b: &Beat, what: What) -> Result<()> {
+fn pass(engine: &mut Engine, store: &TaleStore, t: &Tale, b: &Beat, what: What, set: &super::HiresSet) -> Result<()> {
     let Some(src) = b.draft().cloned() else { return Ok(()) };
     let item: WorkItem = serde_json::from_slice(&std::fs::read(store.pic(&t.id, b.id, src.n, ".json")?).context("the picture's record is gone")?)
         .context("reading the picture's record")?;
@@ -424,15 +422,28 @@ fn pass(engine: &mut Engine, store: &TaleStore, t: &Tale, b: &Beat, what: What) 
     let clock = std::time::Instant::now();
     let opened = engine.display().open_file(&raw, item.clone())?;
     let (r, kind) = if what == What::Hires {
+        let cfg = engine.cfg().clone();
+        let other = Some(&set.model).filter(|m| !m.is_empty() && **m != item.profile.name);
+        let profile = match other {
+            Some(m) => cfg.registry().get(m).cloned().with_context(|| format!("{m} isn't installed any more: pick another Hi-res model"))?,
+            None => item.profile.clone(),
+        };
         // A model with no hi-res steps of its own takes its usual ones, as
         // the page's fold would send (invariant 7).
-        let own = item.profile.hires_steps;
-        let over = EscalateRequest { hires_steps: Some(if own > 0 { own } else { item.profile.steps }), ..Default::default() };
-        (engine.hires(opened.image_id, PASS_SCALE, &over)?, PicKind::Hires)
+        let own = if profile.hires_steps > 0 { profile.hires_steps } else { profile.steps };
+        let over = EscalateRequest {
+            template: other.cloned(),
+            hires_steps: Some(set.steps.unwrap_or(own)),
+            hires_strength: set.strength,
+            hires_cfg_scale: set.cfg.map(Some),
+            ..Default::default()
+        };
+        (engine.hires(opened.image_id, set.scale, &over)?, PicKind::Hires)
     } else {
-        (engine.upscale(opened.image_id, PASS_SCALE, None)?, PicKind::Enlarged)
+        (engine.upscale(opened.image_id, ENLARGE, None)?, PicKind::Enlarged)
     };
-    keep(engine, store, t, b, &r, kind, Some(src.n), clock.elapsed().as_millis() as u64, &item)
+    let from = Some((src.n, (what == What::Hires).then(|| set.clone())));
+    keep(engine, store, t, b, &r, kind, from, clock.elapsed().as_millis() as u64, &item)
 }
 
 /// A finished picture into the story, and shown on its beat.
@@ -444,7 +455,7 @@ fn keep(
     b: &Beat,
     r: &GenResult,
     kind: PicKind,
-    from: Option<u32>,
+    from: Option<(u32, Option<super::HiresSet>)>,
     ms: u64,
     item: &WorkItem,
 ) -> Result<()> {
@@ -456,14 +467,12 @@ fn keep(
     let shown = image::load_from_memory(&r.png).context("reading the finished picture")?;
     write_jpeg(&shown, u32::MAX, 92, &store.pic(&t.id, b.id, n, ".jpg")?)?;
     write_jpeg(&shown, 320, 82, &store.pic(&t.id, b.id, n, "-t.jpg")?)?;
-    let pic = Pic { n, kind, width: r.width, height: r.height, seed: r.seed, ms, from };
+    let (from, hires) = from.map_or((None, None), |(n, h)| (Some(n), h));
+    let pic = Pic { n, kind, width: r.width, height: r.height, seed: r.seed, ms, hires, from };
     store.update(&t.id, |t| {
         if let Some(x) = t.beats.iter_mut().find(|x| x.id == b.id) {
             x.pics.push(pic);
             x.shown = n;
-            // A pass or a redraw is what the mark asked for; done, it is
-            // taken off.
-            x.marked = false;
         }
         Ok(())
     })?;

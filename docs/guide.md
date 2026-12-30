@@ -1153,8 +1153,15 @@ One amber button does the next step, and it stops twice for you:
    be played while it is being drawn.
 4. **Escalate.** *Redraw* what you don't like, or all of them after changing the style or LoRAs (earlier versions stay behind the ‹ ›),
    **Mark** several to redraw them together or have their descriptions written again,
-   and mark the ones worth more to run **Hi-res** (drawn again at twice the size) or
+   and mark the ones worth more to run **Hi-res** (drawn again, larger) or
    **Enlarge** (sharpened up, seconds each) on the marked ones, or on all.
+   Hi-res asks first: model, scale, strength, steps and CFG. A blank box is the model's
+   own setting, and the story remembers what you used. Run it again with other settings
+   as often as you like: it always starts from the draft.
+
+You needn't wait for one picture before asking for the next. *Redraw*, *Hi-res* and the
+cast's *Draw again* add to the list while others are drawn. The ones you pick go before
+the rest of a long draw, and pressing the button again while it waits cancels it.
 
 **Download** makes an MP4 or WebM in your browser at any stage. An undrawn picture shows
 the one before it. Pictures fade into each other in 0.3 s unless *Fade between pictures* is

@@ -2031,6 +2031,34 @@
   <div id="cherr" class="err"></div>
   <div id="chgrid" class="wigrid castgrid chatgrid"></div>
 </dialog>
+<!-- The Story tab's Hi-res (tale.js `openHires`): what the pass is run with,
+     for one picture or many. A blank box is the model's own number. -->
+<dialog id="sthiresdlg" class="jobsdlg" aria-labelledby="sthtitle">
+  <div class="jobsbox">
+    <div class="wihead"><b id="sthtitle">Hi-res</b>
+      <button type="button" id="sthcancel" class="btn">Cancel</button></div>
+    <p class="sub">Draws the picture again at a larger size, from its draft. The draft is kept.</p>
+    <label for="sthmodel">Model</label>
+    <select id="sthmodel"></select>
+    <div class="sub" id="sthlora" hidden>The story’s LoRAs aren’t used with another model, so the style can change.</div>
+    <div class="row">
+      <div><label for="sthscale">Scale</label>
+        <input id="sthscale" type="number" step="any" min="1" max="4"></div>
+      <div><label for="sthstrength">Strength</label>
+        <input id="sthstrength" type="number" step="any" min="0.05" max="0.95"></div>
+    </div>
+    <div class="sub">Higher strength adds more detail and changes more of the picture, faces too.</div>
+    <div class="row">
+      <div><label for="sthsteps">Steps</label>
+        <input id="sthsteps" type="number" step="1" min="1" max="100"></div>
+      <div><label for="sthcfg">CFG</label>
+        <input id="sthcfg" type="number" step="any" min="0" max="30"></div>
+    </div>
+    <p class="sub" id="sthsize"></p>
+    <div id="stherr" class="err"></div>
+    <button type="button" id="sthgo" class="btn btn-run btn-block"></button>
+  </div>
+</dialog>
 <dialog id="picker">
   <div class="wihead">
     <b id="picktitle">Pick a picture</b>

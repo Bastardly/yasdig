@@ -31,6 +31,12 @@ trying 3–4 s), or an **average** of 3–4 s that may hold longer (`Pace`), and
   `tale::ended`.
 - **A run is pushed inside the write that records it**, so `run::step` reads with
   `load_settled`, or the worker can see the story before its run.
+- **`Run.todo` takes more while it runs** (`Tale::enqueue`), so the write that finds it
+  empty is the one that clears `Tale.run` (`go_on`): cleared any later, a redraw asked for
+  in between was lost. For the same reason `ended` names the job it speaks for. A mark is
+  taken off when queued and given back by `halt` if the picture was never made.
+- **Each `Todo` carries its own `HiresSet`**; `Tale.hires` is only what the dialog opens
+  with, and which passes `hires_ms` is timed from.
 - **Story pictures leave Current** (`run::draw` deletes the work item after copying it).
   A pass reopens the raw draft through `Display::open_file`, never a shown JPEG
   (invariant 1).

@@ -772,14 +772,15 @@ answers when its try is drawn.
 The Story tab's (`user/stories/{id}/`, `src/tale/`). Every route answers at once; the
 work is queued (kind `story`), a step at a time. A POST answers the whole story unless
 noted, and 400 with the reason when it can't be done. While a story's job is on the
-queue, what it works from (text, voice, cast, cuts) can't be changed.
+queue, what it works from (text, voice, who is in the cast, cuts) can't be changed.
 
 - `GET /stories` — `[{id, title, created_ms, beats, drawn, cover}]`, newest first.
 - `GET /stories/options` — `{voices: [{name, label, languages}], agent}`.
 - `GET /stories/{id}` — the story: its settings, `cast`, `beats` (each with `start`
   seconds, `text`, `prompt`, `cast`, `pics`, `shown`, `marked`), `total` seconds, `stale`
   (the text or voice changed since it was read), `run` while it is worked on, `note` (why
-  the last run ended early), `draft_ms` and `hires_ms` (the middle time of a picture).
+  the last run ended early), `draft_ms` and `hires_ms` (the middle time of a picture;
+  Hi-res by the settings in `hires`).
 - `GET /stories/{id}/narration.wav`, `/stories/{id}/pics/{beat}-{n}.jpg` and `-t.jpg`
   (thumbnail).
 - `POST /stories/new`, `/stories/save` — any of `title, text, style, model, loras, aspect,
@@ -789,7 +790,11 @@ queue, what it works from (text, voice, cast, cuts) can't be changed.
   the model's own voice.
 - `POST /stories/run` — `{id, what, beats?, name?}`. `what`: `cast`, `member` (one more
   try of `name`), `beats` (read, cut, describe, three test pictures), `draw`, `hires` or
-  `enlarge`; no `beats` is every picture it fits.
+  `enlarge`; no `beats` is every picture it fits. `hires` takes
+  `hires: {model, scale, steps, strength, cfg}` (null or an empty model is the model's
+  own), kept in the story. All but `cast` and `beats` are added to a run under way.
+- `POST /stories/unqueue` — `{id, what, beat?, name?}`: takes a waiting picture off the
+  run's `todo`.
 - `POST /stories/member` — `{id, name, rename?, look?, kind?, pick?, cast_id?, remove?}`;
   an empty `name` adds one.
 - `POST /stories/member-settle` — `{id, name, keep_new}`: a saved member redrawn by

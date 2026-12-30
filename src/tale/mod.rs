@@ -87,6 +87,9 @@ pub struct Pic {
     /// How long it took, for the estimate of the rest.
     #[serde(default)]
     pub ms: u64,
+    /// What a Hi-res was run with, so its time says how long the next takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hires: Option<HiresSet>,
     /// The draft a pass was run on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<u32>,
@@ -144,23 +147,79 @@ pub enum What {
     Enlarge,
 }
 
+/// One picture waiting to be made: a beat's, or a try of a cast member.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Todo {
+    pub what: What,
+    #[serde(default)]
+    pub beat: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub member: String,
+    /// As they were when it was asked for: a later choice is a later pass's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hires: Option<HiresSet>,
+    /// Being made now.
+    #[serde(default)]
+    pub begun: bool,
+    /// Its beat was marked, and is again if this is never made.
+    #[serde(default)]
+    pub marked: bool,
+}
+
+impl Todo {
+    fn same(&self, o: &Todo) -> bool {
+        (self.what, self.beat, &self.member) == (o.what, o.beat, &o.member)
+    }
+}
+
+/// What a Hi-res pass is run with. What is unset is the model's own.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HiresSet {
+    /// A model other than the one the picture was drawn with; empty is that one.
+    #[serde(default)]
+    pub model: String,
+    pub scale: f32,
+    #[serde(default)]
+    pub steps: Option<u32>,
+    #[serde(default)]
+    pub strength: Option<f32>,
+    #[serde(default)]
+    pub cfg: Option<f32>,
+}
+
+impl Default for HiresSet {
+    fn default() -> Self {
+        HiresSet { model: String::new(), scale: 2.0, steps: None, strength: None, cfg: None }
+    }
+}
+
 /// The work a job on the queue does, a step at a time ([`run::step`]).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Run {
     pub what: What,
-    /// Beats still to do, for the picture runs.
+    /// Pictures still to make, the next one first. More are added while it
+    /// runs, to a cast or beats run too, and those go before its own steps.
     #[serde(default)]
-    pub ids: Vec<u32>,
+    pub todo: Vec<Todo>,
     #[serde(default)]
     pub done: u32,
     #[serde(default)]
     pub total: u32,
+    /// How many at the front of `todo`, after the one being made, were picked
+    /// by hand.
+    #[serde(default)]
+    pub soon: u32,
     pub job: u64,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub member: String,
     /// What it is doing now, for the page.
     #[serde(default)]
     pub now: String,
+}
+
+impl Run {
+    /// Where the next one picked by hand goes.
+    fn front(&self) -> usize {
+        (usize::from(self.todo.first().is_some_and(|d| d.begun)) + self.soon as usize).min(self.todo.len())
+    }
 }
 
 /// How often the picture changes.
@@ -243,6 +302,9 @@ pub struct Tale {
     pub beats: Vec<Beat>,
     #[serde(default)]
     pub next_beat: u32,
+    /// The Hi-res settings last used, which the dialog opens with.
+    #[serde(default)]
+    pub hires: HiresSet,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
     /// Why the last run ended early.
@@ -251,6 +313,85 @@ pub struct Tale {
 }
 
 impl Tale {
+    /// Put `items` on the run's list. A few picked by hand go `soon`: after
+    /// the one being made and the others picked, before a long draw's rest.
+    /// One already waiting is moved, not made twice.
+    pub fn enqueue(&mut self, items: Vec<Todo>, soon: bool) {
+        let Some(r) = &mut self.run else { return };
+        // One press on the picture being made means "once more, as it is
+        // now"; a whole list has it covered.
+        let lone = items.len() == 1;
+        for mut d in items {
+            if !lone && r.todo.iter().any(|x| x.begun && x.same(&d)) {
+                continue;
+            }
+            if let Some(b) = self.beats.iter_mut().find(|b| d.beat != 0 && b.id == d.beat) {
+                d.marked = std::mem::take(&mut b.marked);
+            }
+            if let Some(k) = r.todo.iter().position(|x| !x.begun && x.same(&d)) {
+                d.marked |= r.todo.remove(k).marked;
+                r.total -= 1;
+                r.soon -= u32::from(k < r.front());
+            }
+            r.total += 1;
+            if soon {
+                let k = r.front();
+                r.todo.insert(k, d);
+                r.soon += 1;
+            } else {
+                r.todo.push(d);
+            }
+        }
+    }
+
+    /// The next picture on the list, now being made.
+    pub fn begin(&mut self) -> Option<Todo> {
+        let r = self.run.as_mut()?;
+        let d = r.todo.first_mut()?;
+        if !d.begun {
+            d.begun = true;
+            r.soon = r.soon.saturating_sub(1);
+        }
+        Some(d.clone())
+    }
+
+    /// The one being made is done (`main` false), or the run's own steps are
+    /// (`main` true). Whether there is more; if not, the run ends in this
+    /// same write, so nothing can be added to a list nobody will read.
+    pub fn go_on(&mut self, main: bool) -> bool {
+        let Some(r) = &mut self.run else { return false };
+        if main {
+            r.what = r.todo.first().map_or(What::Draw, |d| d.what);
+        } else if r.todo.first().is_some_and(|d| d.begun) {
+            r.todo.remove(0);
+            r.done += 1;
+        }
+        let more = !r.todo.is_empty() || matches!(r.what, What::Cast | What::Beats);
+        if !more {
+            self.run = None;
+        }
+        more
+    }
+
+    /// Take a waiting picture off the list.
+    pub fn unqueue(&mut self, what: What, beat: u32, member: &str) {
+        let Some(r) = &mut self.run else { return };
+        let Some(k) = r.todo.iter().position(|d| !d.begun && d.what == what && d.beat == beat && d.member == member) else { return };
+        r.soon -= u32::from(k < r.front());
+        r.todo.remove(k);
+        r.total -= 1;
+    }
+
+    /// The run is over before its end: what it never got to is marked again.
+    fn halt(&mut self, note: &str) {
+        for d in self.run.take().into_iter().flat_map(|r| r.todo).filter(|d| d.marked) {
+            if let Some(b) = self.beats.iter_mut().find(|b| b.id == d.beat) {
+                b.marked = true;
+            }
+        }
+        self.note = note.to_string();
+    }
+
     pub fn member(&self, name: &str) -> Option<&Member> {
         self.cast.iter().find(|m| m.name.eq_ignore_ascii_case(name.trim()))
     }
@@ -487,8 +628,7 @@ impl TaleStore {
         for t in self.list() {
             if t.run.is_some() {
                 let _ = self.update(&t.id, |t| {
-                    t.run = None;
-                    t.note = "yasdig was closed while this story was being worked on. What was done is kept.".into();
+                    t.halt("yasdig was closed while this story was being worked on. What was done is kept.");
                     Ok(())
                 });
             }
@@ -496,11 +636,13 @@ impl TaleStore {
     }
 }
 
-/// A run that ended early, said on the story. Its finished work stays.
-pub fn ended(cfg: &Config, id: &str, note: &str) {
+/// Run `job` ended early, said on the story. Its finished work stays. By its
+/// job, since the story can be on its next run by the time this is said.
+pub fn ended(cfg: &Config, id: &str, job: u64, note: &str) {
     let _ = TaleStore::of(cfg).update(id, |t| {
-        t.run = None;
-        t.note = note.to_string();
+        if t.run.as_ref().is_some_and(|r| r.job == job) {
+            t.halt(note);
+        }
         Ok(())
     });
 }
@@ -570,7 +712,7 @@ mod tests {
     #[test]
     fn a_try_of_another_pace_loses_no_pictures() {
         let mut t = tale(&TEXT.replace("little.", "little. He bailed it out with his hat, sang to himself, and rowed on until the church was out of sight."));
-        let pic = Pic { n: 1, kind: PicKind::Draft, width: 1, height: 1, seed: 1, ms: 0, from: None };
+        let pic = Pic { n: 1, kind: PicKind::Draft, width: 1, height: 1, seed: 1, ms: 0, hires: None, from: None };
         for b in &mut t.beats {
             b.pics = vec![pic.clone()];
         }
@@ -611,8 +753,54 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_added_to_a_run_while_it_draws() {
+        let d = |beat| Todo { what: What::Draw, beat, member: String::new(), hires: None, begun: false, marked: false };
+        let b = |id| Beat { id, ..Default::default() };
+        let mut t = Tale { beats: (1..=5).map(b).collect(), ..Default::default() };
+        t.run = Some(Run { what: What::Draw, todo: Vec::new(), done: 0, total: 0, soon: 0, job: 1, now: String::new() });
+        let ids = |t: &Tale| t.run.as_ref().unwrap().todo.iter().map(|d| d.beat).collect::<Vec<_>>();
+        t.enqueue(vec![d(1), d(2), d(3), d(4)], false);
+        assert_eq!(t.begin().unwrap().beat, 1);
+        t.enqueue(vec![d(5)], true);
+        t.enqueue(vec![d(4)], true);
+        assert_eq!(ids(&t), [1, 5, 4, 2, 3], "picked ones next, in the order picked, none twice");
+        t.enqueue(vec![d(1)], true);
+        assert_eq!(ids(&t), [1, 5, 4, 1, 2, 3], "the one being made, once more");
+        t.enqueue((1..=5).map(d).collect(), false);
+        assert_eq!(ids(&t).len(), 6);
+        t.unqueue(What::Draw, 1, "");
+        assert_eq!(ids(&t)[0], 1, "the one being made isn't taken away");
+        assert!(t.go_on(false));
+        let r = t.run.as_ref().unwrap();
+        assert_eq!((r.done, r.total as usize), (1, r.todo.len() + 1));
+        for _ in 0..3 {
+            t.begin();
+            assert!(t.go_on(false));
+        }
+        t.begin();
+        assert!(!t.go_on(false) && t.run.is_none(), "over in the same write as its last picture");
+    }
+
+    #[test]
+    fn a_run_with_steps_of_its_own_goes_on_after_what_was_added() {
+        let d = Todo { what: What::Hires, beat: 1, member: String::new(), hires: None, begun: false, marked: false };
+        let mut t = Tale { beats: vec![Beat { id: 1, marked: true, ..Default::default() }], ..Default::default() };
+        t.run = Some(Run { what: What::Beats, todo: Vec::new(), done: 0, total: 0, soon: 0, job: 1, now: String::new() });
+        t.enqueue(vec![d.clone()], true);
+        t.begin();
+        assert!(t.go_on(false), "its own steps are left");
+        assert!(!t.beats[0].marked, "made, so the mark is spent");
+        t.beats[0].marked = true;
+        t.enqueue(vec![d], true);
+        assert!(t.go_on(true), "one was added during its last step");
+        assert!(!t.beats[0].marked);
+        t.halt("Stopped.");
+        assert!(t.beats[0].marked && t.run.is_none(), "never made, so marked again");
+    }
+
+    #[test]
     fn a_pass_starts_from_the_shown_pictures_draft() {
-        let p = |n, kind, from| Pic { n, kind, width: 1, height: 1, seed: 1, ms: 0, from };
+        let p = |n, kind, from| Pic { n, kind, width: 1, height: 1, seed: 1, ms: 0, hires: None, from };
         let mut b = Beat { pics: vec![p(1, PicKind::Draft, None), p(2, PicKind::Draft, None), p(3, PicKind::Hires, Some(1))], shown: 3, ..Default::default() };
         assert_eq!(b.draft().unwrap().n, 1);
         b.shown = 2;

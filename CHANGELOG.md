@@ -11,7 +11,7 @@ What changed in each release of yasdig. Each release's executables are on the
   for word, and the pictures fade from one to the next with every paragraph,
   or every 3–4 seconds. It finds the characters and places,
   draws them for you to approve, describes every picture, and shows three before the long
-  draw. Drafts are small and quick; mark the good ones for Hi-res or Enlarge, and download
+  draw. Drafts are small and quick; mark the good ones for Hi-res (with its own settings) or Enlarge, and download
   an MP4 or WebM at any stage.
 
 ## 0.17.1 — 2026-12-22

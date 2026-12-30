@@ -2,7 +2,7 @@
 //! approvals, which start the next run) is a file read or write on the
 //! connection thread.
 
-use super::{Member, PicKind, Run, Tale, TaleStore, What};
+use super::{Member, PicKind, Run, Tale, TaleStore, Todo, What};
 use crate::agent::chat::MemberKind;
 use crate::cast::{CastStore, Fields, Pick};
 use crate::config::Config;
@@ -142,6 +142,13 @@ fn view(cfg: &Config, lanes: &Lanes, t: &Tale) -> Value {
         ms.sort_unstable();
         ms.get(ms.len() / 2).copied()
     };
+    // Hi-res by the settings last used: a 3x says nothing about a 2x.
+    let hires_ms = {
+        let same = |p: &&super::Pic| p.kind == PicKind::Hires && p.hires.clone().unwrap_or_default() == t.hires;
+        let mut ms: Vec<u64> = t.beats.iter().flat_map(|b| &b.pics).filter(same).map(|p| p.ms).collect();
+        ms.sort_unstable();
+        ms.get(ms.len() / 2).copied()
+    };
     // Which narration this is: the page fetches it again when it moves.
     let sound = super::fnv(&t.lines.iter().map(|l| l.file.as_str()).collect::<Vec<_>>().join(" "));
     let run = t.run.as_ref().filter(|_| running(lanes, t));
@@ -149,7 +156,7 @@ fn view(cfg: &Config, lanes: &Lanes, t: &Tale) -> Value {
         "id": t.id, "rev": t.rev, "title": t.title, "text": t.text, "style": t.style, "model": t.model, "aspect": t.aspect, "pace": t.pace, "loras": t.loras,
         "voice_model": t.voice_model, "language": t.language, "speaker": t.speaker, "cast": cast,
         "cast_found": t.cast_found, "cast_ok": t.cast_ok, "beats": beats, "total": total, "stale": t.stale(), "sound": format!("{sound:016x}"),
-        "run": run, "note": t.note, "draft_ms": middle(PicKind::Draft), "hires_ms": middle(PicKind::Hires),
+        "run": run, "note": t.note, "draft_ms": middle(PicKind::Draft), "hires": t.hires, "hires_ms": hires_ms,
     })
 }
 
@@ -246,13 +253,20 @@ fn change(cfg: &Config, lanes: &Lanes, store: &TaleStore, what: &str, v: Value) 
             return Ok(json!({ "deleted": true }));
         }
         "member" => {
-            idle()?;
+            // How they look and which try is kept don't touch what is being
+            // drawn; who they are does.
+            let small = v.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "id" | "name" | "look" | "kind" | "pick")));
+            if of.name.is_empty() || !small || !now.cast_found {
+                idle()?;
+            }
             set_member(cfg, store, id, &of.name, v)?
         }
         // A saved member redrawn here: the try shown takes the place of its
         // picture in the cast, or the tries go and the old one stays.
         "member-settle" => {
-            idle()?;
+            if now.run.iter().flat_map(|r| &r.todo).any(|d| d.member == of.name) {
+                idle()?;
+            }
             #[derive(Deserialize)]
             struct Dto {
                 keep_new: bool,
@@ -287,16 +301,45 @@ fn change(cfg: &Config, lanes: &Lanes, store: &TaleStore, what: &str, v: Value) 
             start(cfg, lanes, store, id, What::Beats, Vec::new(), "")?
         }
         "run" => {
-            idle()?;
             #[derive(Deserialize)]
             struct Dto {
                 what: What,
                 /// The beats a picture run is for; none is every one it fits.
                 #[serde(default)]
                 beats: Vec<u32>,
+                #[serde(default)]
+                hires: Option<super::HiresSet>,
             }
             let d: Dto = serde_json::from_value(v)?;
+            if matches!(d.what, What::Cast | What::Beats) {
+                idle()?;
+            } else {
+                // Pictures can be added to a run, but not to one on its way out.
+                if busy && now.run.as_ref().is_some_and(|r| lanes.queue.stopping(r.job)) {
+                    bail!("it is stopping: try again when it has");
+                }
+            }
+            if let Some(h) = d.hires {
+                check_hires(cfg, &h)?;
+                store.update(id, |t| {
+                    t.hires = h;
+                    Ok(())
+                })?;
+            }
             start(cfg, lanes, store, id, d.what, d.beats, &of.name)?
+        }
+        "unqueue" => {
+            #[derive(Deserialize)]
+            struct Dto {
+                what: What,
+            }
+            let d: Dto = serde_json::from_value(v)?;
+            store
+                .update(id, |t| {
+                    t.unqueue(d.what, of.beat, &of.name);
+                    Ok(())
+                })?
+                .0
         }
         "beat" => set_beat(store, id, of.beat, v)?,
         "join" | "split" => {
@@ -548,8 +591,28 @@ fn set_beat(store: &TaleStore, id: &str, beat: u32, v: Value) -> Result<Tale> {
         .0)
 }
 
-/// Queue a run. The lock is held over the push, so the worker's first step
-/// finds the run it belongs to.
+/// Said before it is queued rather than at the first picture's turn.
+fn check_hires(cfg: &Config, h: &super::HiresSet) -> Result<()> {
+    if !h.model.is_empty() && !cfg.registry().contains_key(&h.model) {
+        bail!("{} isn't installed any more: pick another Hi-res model", h.model);
+    }
+    if !(1.0..=crate::pipeline::MAX_UPSCALE).contains(&h.scale) {
+        bail!("Hi-res scale is 1 to {}", crate::pipeline::MAX_UPSCALE);
+    }
+    if h.steps.is_some_and(|s| !(1..=100).contains(&s)) {
+        bail!("Hi-res steps are 1 to 100");
+    }
+    if h.strength.is_some_and(|s| !(0.05..=crate::config::MAX_STRENGTH).contains(&s)) {
+        bail!("Hi-res strength is 0.05 to {}", crate::config::MAX_STRENGTH);
+    }
+    if h.cfg.is_some_and(|c| !(0.0..=30.0).contains(&c)) {
+        bail!("Hi-res CFG is 0 to 30");
+    }
+    Ok(())
+}
+
+/// Queue a run, or add its pictures to the one under way. The lock is held
+/// over the push, so the worker's first step finds the run it belongs to.
 fn start(cfg: &Config, lanes: &Lanes, store: &TaleStore, id: &str, what: What, only: Vec<u32>, member: &str) -> Result<Tale> {
     let t = store.load(id)?;
     if t.text.trim().is_empty() {
@@ -571,29 +634,55 @@ fn start(cfg: &Config, lanes: &Lanes, store: &TaleStore, id: &str, what: What, o
     if what == What::Beats && t.voice_model.is_empty() {
         bail!("pick a voice model to read the story (Models → Voice models has some)");
     }
-    let ids: Vec<u32> = t
-        .beats
-        .iter()
-        .filter(|b| if only.is_empty() { fits(what, b) } else { only.contains(&b.id) && (what == What::Draw || !b.pics.is_empty()) })
-        .map(|b| b.id)
-        .collect();
-    if matches!(what, What::Draw | What::Hires | What::Enlarge) {
-        if t.stale() {
-            bail!("the story changed since it was read: press “Read and cut again” first");
-        }
-        if ids.is_empty() {
-            bail!("there is no picture left to do that to");
-        }
+    let pictures = matches!(what, What::Draw | What::Hires | What::Enlarge);
+    if pictures && t.stale() {
+        bail!("the story changed since it was read: press “Read and cut again” first");
     }
     let title = if t.title.is_empty() { "Story".to_string() } else { t.title.clone() };
     let (t, ()) = store.update(id, |t| {
-        if what == What::Cast {
-            // Found again only when asked for with nobody in it.
-            t.cast_found = t.cast_found && !t.cast.is_empty();
+        // Asked of the queue again in here: the run seen before this write may
+        // have ended since.
+        let on = running(lanes, t);
+        let waiting = |b: &super::Beat| on && t.run.iter().flat_map(|r| &r.todo).any(|d| d.what == what && d.beat == b.id);
+        let one = |beat, member: &str| Todo {
+            what,
+            beat,
+            member: member.to_string(),
+            hires: (what == What::Hires).then(|| t.hires.clone()),
+            begun: false,
+            marked: false,
+        };
+        let todo: Vec<Todo> = match what {
+            What::Member => vec![one(0, member)],
+            _ if !pictures => Vec::new(),
+            _ => t
+                .beats
+                .iter()
+                .filter(|b| {
+                    if only.is_empty() { fits(what, b) && !waiting(b) } else { only.contains(&b.id) && (what == What::Draw || !b.pics.is_empty()) }
+                })
+                .map(|b| one(b.id, ""))
+                .collect(),
+        };
+        if todo.is_empty() && pictures {
+            bail!("there is no picture left to do that to");
         }
-        let job = lanes.queue.push(jobs::Kind::Story, title, None, Work::Story { id: id.to_string() }, None, false);
-        t.note.clear();
-        t.run = Some(Run { what, total: ids.len() as u32, ids, done: 0, job, member: member.to_string(), now: String::new() });
+        // Drawn first when picked by hand; "all of them" waits its turn.
+        let soon = what == What::Member || (!only.is_empty() && todo.len() < t.beats.len());
+        if on && !pictures && what != What::Member {
+            bail!("this story is being worked on: wait for it, or press Stop");
+        }
+        if !on {
+            if what == What::Cast {
+                // Found again only when asked for with nobody in it.
+                t.cast_found = t.cast_found && !t.cast.is_empty();
+            }
+            let job = lanes.queue.push(jobs::Kind::Story, title, None, Work::Story { id: id.to_string() }, None, false);
+            // A run whose job went without a word gives its marks back.
+            t.halt("");
+            t.run = Some(Run { what, todo: Vec::new(), done: 0, total: 0, soon: 0, job, now: String::new() });
+        }
+        t.enqueue(todo, soon);
         Ok(())
     })?;
     Ok(t)
@@ -624,7 +713,7 @@ mod tests {
 
     #[test]
     fn a_run_with_no_beats_named_takes_the_ones_it_fits() {
-        let p = |kind| super::super::Pic { n: 1, kind, width: 1, height: 1, seed: 1, ms: 1, from: None };
+        let p = |kind| super::super::Pic { n: 1, kind, width: 1, height: 1, seed: 1, ms: 1, hires: None, from: None };
         let bare = super::super::Beat::default();
         let draft = super::super::Beat { pics: vec![p(PicKind::Draft)], shown: 1, ..Default::default() };
         let hires = super::super::Beat { pics: vec![p(PicKind::Hires)], shown: 1, ..Default::default() };
