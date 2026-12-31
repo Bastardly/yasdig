@@ -20,7 +20,8 @@ How the pieces fit, for anyone working on the code. `CLAUDE.md` holds the invari
   On Linux a seccomp filter installed between fork and exec (`src/sandbox.rs`)
   refuses it every internet socket and every `connect` (so not the session D-Bus
   either, which would start programs outside), for itself and anything it starts, and Landlock
-  (Linux 5.13+) lets it write only under `work/` and the model folders — reads stay
+  (Linux 5.13+) lets it write only under `work/` and the model folders, and to the
+  GPU's device nodes; it can't make symlinks or change permissions anywhere — reads stay
   open, since a GPU driver's files are in different places on every distro. Its shader
   cache moves to `work/gpu-cache/` for that reason. On Windows it
   runs in an AppContainer with no capabilities — no internet, LAN or loopback — and

@@ -165,7 +165,10 @@ pub fn check(cfg: &Config) -> Report {
                 "sd-cli network sandbox: on (AppContainer; a test connection from inside was refused)".into(),
             ),
             Some(Ok(crate::sandbox::Probe::Unchecked(why))) => {
-                info.push(format!("sd-cli network sandbox: on (AppContainer; not checked: {why})"))
+                warnings.push(format!(
+                    "sd-cli runs in its sandbox (AppContainer), but whether Windows enforces the\n\
+                     network block here couldn't be checked: {why}."
+                ))
             }
             Some(Ok(crate::sandbox::Probe::Leaks)) => warnings.push(format!(
                 "a test connection from inside sd-cli's sandbox got through, so Windows\n\

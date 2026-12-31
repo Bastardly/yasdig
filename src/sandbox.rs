@@ -20,7 +20,8 @@
 //!
 //! **And no `connect` at all.** A local socket is still a way out: the session
 //! D-Bus is one, and systemd's user manager behind it starts any program asked
-//! for — outside the sandbox. The sockets left above are for what creates and
+//! for — outside the sandbox. A datagram socket needs no `connect`, so a local
+//! one is refused where it is made. The sockets left above are for what creates and
 //! binds (libudev's netlink monitor), not for talking to a service; sd-cli and
 //! the agent's driver connect to nothing. A GPU driver that did would lose the
 //! card, which stops the run with the reason (`sd::NO_GPU`) rather than
@@ -235,40 +236,97 @@ mod imp {
     const LD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const JEQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
     const JGE: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
+    const AND: u16 = (libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16;
     const RET: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
 
     const fn op(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
         libc::sock_filter { code, jt, jf, k }
     }
 
-    // `seccomp_data`: nr at 0, arch at 4, args[0]'s low half at 16
-    // (little-endian; the kernel reads `domain` as an int).
+    // `seccomp_data`: nr at 0, arch at 4, args[0]'s low half at 16, args[1]'s
+    // at 24 (little-endian; the kernel reads `domain` and an ioctl's request
+    // as 32 bits).
+    //
+    // The two ioctls type into a terminal: the child's stdin is the one yasdig
+    // was started from, and a shell reads what is pushed there. Kernels before
+    // 6.2, and later ones with `dev.tty.legacy_tiocsti=1`, let any process do it.
     const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
-    /// `block_connect` false leaves instruction 7 in place with both jumps
-    /// falling through to ALLOW, so the two filters share every offset.
-    const fn filter(block_connect: bool) -> [libc::sock_filter; 15] {
+    /// `block_connect` also refuses `AF_UNIX` datagram sockets, which reach a
+    /// service with `sendto` and no `connect` (an `AF_UNIX` `SOCK_RAW` is one
+    /// too, so it is the types that must connect that are listed). False leaves
+    /// instruction 7 in place with both jumps falling through and sends 11
+    /// straight to ALLOW, so the two filters share every other offset.
+    const fn filter(block_connect: bool) -> [libc::sock_filter; 23] {
         [
             /* 0 */ op(LD, 0, 0, 4),
-            /* 1 */ op(JEQ, 0, 12, ARCH), // foreign arch → 14
+            /* 1 */ op(JEQ, 0, 20, ARCH), // foreign arch → 22
             /* 2 */ op(LD, 0, 0, 0),
-            /* 3 */ op(JGE, 8, 0, X32_BIT), // → 12
-            /* 4 */ op(JEQ, 4, 0, libc::SYS_socket as u32), // → 9
-            /* 5 */ op(JEQ, 3, 0, libc::SYS_socketpair as u32), // → 9
-            /* 6 */ op(JEQ, 5, 0, libc::SYS_io_uring_setup as u32), // → 12
-            /* 7 */ op(JEQ, if block_connect { 4 } else { 0 }, 0, libc::SYS_connect as u32), // → 12
-            /* 8 */ op(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
-            /* 9 */ op(LD, 0, 0, 16),
-            /* 10 */ op(JEQ, 2, 0, libc::AF_UNIX as u32), // → 13
-            /* 11 */ op(JEQ, 1, 0, libc::AF_NETLINK as u32), // → 13
-            /* 12 */ op(RET, 0, 0, DENY),
-            /* 13 */ op(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
-            /* 14 */ op(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+            /* 3 */ op(JGE, 16, 0, X32_BIT), // → 20
+            /* 4 */ op(JEQ, 5, 0, libc::SYS_socket as u32), // → 10
+            /* 5 */ op(JEQ, 4, 0, libc::SYS_socketpair as u32), // → 10
+            /* 6 */ op(JEQ, 13, 0, libc::SYS_io_uring_setup as u32), // → 20
+            /* 7 */ op(JEQ, if block_connect { 12 } else { 0 }, 0, libc::SYS_connect as u32), // → 20
+            /* 8 */ op(JEQ, 4, 0, libc::SYS_ioctl as u32), // → 13
+            /* 9 */ op(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+            /* 10 */ op(LD, 0, 0, 16),
+            /* 11 */ op(JEQ, if block_connect { 4 } else { 9 }, 0, libc::AF_UNIX as u32), // → 16, or 21
+            /* 12 */ op(JEQ, 8, 7, libc::AF_NETLINK as u32), // → 21, else 20
+            /* 13 */ op(LD, 0, 0, 24),
+            /* 14 */ op(JEQ, 5, 0, libc::TIOCSTI as u32), // → 20
+            /* 15 */ op(JEQ, 4, 5, libc::TIOCLINUX as u32), // → 20, else 21
+            /* 16 */ op(LD, 0, 0, 24),
+            /* 17 */ op(AND, 0, 0, 0xf), // SOCK_TYPE_MASK: without CLOEXEC, NONBLOCK
+            /* 18 */ op(JEQ, 2, 0, libc::SOCK_STREAM as u32), // → 21
+            /* 19 */ op(JEQ, 1, 0, libc::SOCK_SEQPACKET as u32), // → 21
+            /* 20 */ op(RET, 0, 0, DENY),
+            /* 21 */ op(RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+            /* 22 */ op(RET, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
         ]
     }
-    pub(super) static FILTER: [libc::sock_filter; 15] = filter(true);
+    pub(super) static FILTER: [libc::sock_filter; 23] = filter(true);
     /// With `Settings::sandbox_block_local` off: internet sockets refused,
-    /// `connect` on the local ones allowed.
-    pub(super) static FILTER_LOCAL: [libc::sock_filter; 15] = filter(false);
+    /// `connect` and datagrams on the local ones allowed.
+    pub(super) static FILTER_LOCAL: [libc::sock_filter; 23] = filter(false);
+
+    /// Permissions, owners and extended attributes, which Landlock doesn't
+    /// cover: without this the child could open `~/.ssh` to other users, or
+    /// lock the person out of a file. Neither program changes any. The
+    /// timestamps stay: Mesa touches its shader cache's.
+    const METADATA: &[libc::c_long] = &[
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_chmod,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_chown,
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_lchown,
+        libc::SYS_fchmod,
+        libc::SYS_fchmodat,
+        452, // fchmodat2 (6.6); one number on every architecture, as below
+        libc::SYS_fchown,
+        libc::SYS_fchownat,
+        libc::SYS_setxattr,
+        libc::SYS_lsetxattr,
+        libc::SYS_fsetxattr,
+        libc::SYS_removexattr,
+        libc::SYS_lremovexattr,
+        libc::SYS_fremovexattr,
+        463, // setxattrat (6.13)
+        466, // removexattrat (6.13)
+        469, // file_setattr (6.17)
+    ];
+
+    /// A second filter that refuses [`METADATA`], on its own so the first
+    /// one's offsets stay put. The kernel runs both and the stricter answer
+    /// wins, so the architecture and x32 checks up there cover this one.
+    pub(super) fn metadata_filter() -> Vec<libc::sock_filter> {
+        let n = METADATA.len();
+        let mut f = vec![op(LD, 0, 0, 0)];
+        // Each jumps over the rest and the ALLOW after them.
+        f.extend(METADATA.iter().enumerate().map(|(i, &nr)| op(JEQ, (n - i) as u8, 0, nr as u32)));
+        f.push(op(RET, 0, 0, libc::SECCOMP_RET_ALLOW));
+        f.push(op(RET, 0, 0, DENY));
+        f
+    }
 
     pub fn confine(mut cmd: Command, roots: &[super::Root], block_local: bool) -> anyhow::Result<Command> {
         // The drivers' shader caches, moved inside: `~/.cache` is outside what
@@ -286,7 +344,12 @@ mod imp {
             linked_dirs(&root, 0, &mut writable);
         }
         let writable: Vec<&std::path::Path> = writable.iter().map(|p| p.as_path()).collect();
-        let files = landlock::ruleset(&writable);
+        let files = landlock::ruleset(&writable).map_err(|e| {
+            anyhow::anyhow!(
+                "this kernel has Landlock, but the sandbox's file rules couldn't be set up: {e}. {} runs without the sandbox.",
+                super::TURN_OFF
+            )
+        })?;
         apply(&mut cmd, files, block_local);
         Ok(cmd)
     }
@@ -325,8 +388,8 @@ mod imp {
     /// **Writes only.** The child may create, change, rename and delete only
     /// under the folders it is handed (`Config::sandbox_roots`: `work/` and
     /// the model folders), plus the device nodes a GPU driver opens
-    /// read-write. Without it a loader bug's code could not phone home but
-    /// could still write `~/.bashrc` and run unconfined at the next login.
+    /// read-write (`landlock::devices`). It may not make a symlink even there.
+    /// Without it a loader bug's code could not phone home but could still write `~/.bashrc` and run unconfined at the next login.
     /// Reads stay open: a driver reads ICDs, configs and libraries from
     /// places that differ per distro, and a whitelist that misses one is a
     /// GPU that silently isn't found.
@@ -428,13 +491,30 @@ mod imp {
             }
         }
 
+        /// The device nodes a GPU driver or libc opens read-write, by name and
+        /// never all of `/dev`: a desktop user can often open `/dev/uinput`,
+        /// which is a keyboard to type into any window with, and always their
+        /// own terminals. NVIDIA's nodes are numbered, so they are listed.
+        fn devices() -> Vec<std::path::PathBuf> {
+            let mut out: Vec<std::path::PathBuf> =
+                ["dri", "kfd", "dxg", "null", "zero", "full", "random", "urandom"]
+                    .iter()
+                    .map(|d| Path::new("/dev").join(d))
+                    .collect();
+            if let Ok(rd) = std::fs::read_dir("/dev") {
+                out.extend(rd.flatten().filter(|e| e.file_name().as_bytes().starts_with(b"nvidia")).map(|e| e.path()));
+            }
+            out
+        }
+
         /// A ruleset that lets writes land only under `writable` and the
         /// device nodes, made in the parent (it allocates) for the child to
-        /// enter between fork and exec. `None` without Landlock.
-        pub fn ruleset(writable: &[&Path]) -> Option<OwnedFd> {
+        /// enter between fork and exec. `None` without Landlock; an error where
+        /// there is one, never a run with less than `doctor` says.
+        pub fn ruleset(writable: &[&Path]) -> std::io::Result<Option<OwnedFd>> {
             let abi = abi();
             if abi == 0 {
-                return None;
+                return Ok(None);
             }
             let all = writes(abi);
             let attr = RulesetAttr {
@@ -447,19 +527,22 @@ mod imp {
             // SAFETY: `attr` is at least `size` bytes and outlives the call.
             let fd = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &attr as *const RulesetAttr, size, 0u32) };
             if fd < 0 {
-                return None;
+                return Err(std::io::Error::last_os_error());
             }
             // SAFETY: a new fd, ours alone (close-on-exec by the kernel).
             let ruleset = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+            // No symlinks: the unconfined side follows them. `linked_dirs` and
+            // `allow` would open a planted link's target to the next run, and
+            // yasdig's own writes under `work/` would land on it.
             for dir in writable {
-                allow(&ruleset, dir, all);
+                allow(&ruleset, dir, all & !MAKE_SYM);
             }
-            // Device nodes are opened read-write (the GPU's render node,
-            // /dev/null); nothing is created there but shared memory.
             let open_only = WRITE_FILE | if abi >= 3 { TRUNCATE } else { 0 };
-            allow(&ruleset, Path::new("/dev"), open_only);
-            allow(&ruleset, Path::new("/dev/shm"), all & !REFER);
-            Some(ruleset)
+            for dev in devices() {
+                allow(&ruleset, &dev, open_only);
+            }
+            allow(&ruleset, Path::new("/dev/shm"), all & !REFER & !MAKE_SYM);
+            Ok(Some(ruleset))
         }
 
         /// Enter the ruleset. Async-signal-safe: one syscall.
@@ -485,9 +568,10 @@ mod imp {
     /// goes on. It was made for this child, so entering it must work: a
     /// failure fails the spawn rather than running with less.
     pub fn apply(cmd: &mut Command, files: Option<std::os::fd::OwnedFd>, block_local: bool) {
-        let filter: &'static [libc::sock_filter; 15] = if block_local { &FILTER } else { &FILTER_LOCAL };
+        let filter: &'static [libc::sock_filter; 23] = if block_local { &FILTER } else { &FILTER_LOCAL };
+        let metadata = metadata_filter();
         // SAFETY: runs between fork and exec, so it may only make
-        // async-signal-safe calls: two `prctl`s on a static and one syscall
+        // async-signal-safe calls: three `prctl`s on filters and one syscall
         // on an fd made beforehand, no allocation (`last_os_error` is the
         // `Os` variant, a plain integer).
         unsafe {
@@ -498,12 +582,11 @@ mod imp {
                 if let Some(ruleset) = &files {
                     landlock::enter(ruleset)?;
                 }
-                let prog = libc::sock_fprog {
-                    len: filter.len() as u16,
-                    filter: filter.as_ptr() as *mut libc::sock_filter,
-                };
-                if libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog) != 0 {
-                    return Err(std::io::Error::last_os_error());
+                for f in [&filter[..], &metadata[..]] {
+                    let prog = libc::sock_fprog { len: f.len() as u16, filter: f.as_ptr() as *mut libc::sock_filter };
+                    if libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
                 }
                 Ok(())
             });
@@ -1063,10 +1146,15 @@ mod tests {
     }
 
     fn run(filter: &[libc::sock_filter], nr: u32, arch: u32, arg0: u32) -> u32 {
+        run2(filter, nr, arch, arg0, 0)
+    }
+
+    fn run2(filter: &[libc::sock_filter], nr: u32, arch: u32, arg0: u32, arg1: u32) -> u32 {
         let mut data = [0u8; 64];
         data[0..4].copy_from_slice(&nr.to_le_bytes());
         data[4..8].copy_from_slice(&arch.to_le_bytes());
         data[16..20].copy_from_slice(&arg0.to_le_bytes());
+        data[24..28].copy_from_slice(&arg1.to_le_bytes());
         let (mut pc, mut acc) = (0usize, 0u32);
         loop {
             let f = &filter[pc];
@@ -1075,6 +1163,10 @@ mod tests {
                 c if c == libc::BPF_LD => {
                     let k = f.k as usize;
                     acc = u32::from_le_bytes(data[k..k + 4].try_into().unwrap());
+                    pc += 1;
+                }
+                c if c == libc::BPF_ALU => {
+                    acc &= f.k;
                     pc += 1;
                 }
                 c if c == libc::BPF_JMP => {
@@ -1098,8 +1190,19 @@ mod tests {
             assert_eq!(verdict(socket, a, fam as u32), deny, "socket({fam})");
             assert_eq!(verdict(pair, a, fam as u32), deny, "socketpair({fam})");
         }
-        for fam in [libc::AF_UNIX, libc::AF_NETLINK] {
-            assert_eq!(verdict(socket, a, fam as u32), libc::SECCOMP_RET_ALLOW);
+        assert_eq!(verdict(socket, a, libc::AF_NETLINK as u32), libc::SECCOMP_RET_ALLOW);
+        for nr in [socket, pair] {
+            let unix = |f: &[libc::sock_filter], kind: i32| {
+                run2(f, nr, a, libc::AF_UNIX as u32, (kind | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u32)
+            };
+            for kind in [libc::SOCK_STREAM, libc::SOCK_SEQPACKET] {
+                assert_eq!(unix(&FILTER, kind), libc::SECCOMP_RET_ALLOW);
+            }
+            // These reach a service with no `connect`.
+            for kind in [libc::SOCK_DGRAM, libc::SOCK_RAW] {
+                assert_eq!(unix(&FILTER, kind), deny);
+                assert_eq!(unix(&FILTER_LOCAL, kind), libc::SECCOMP_RET_ALLOW);
+            }
         }
         assert_eq!(verdict(libc::SYS_io_uring_setup as u32, a, 0), deny);
         // Whatever the socket: the first argument is an fd, not a family.
@@ -1115,8 +1218,89 @@ mod tests {
         }
     }
 
+    /// Against the real kernel: permissions can't be changed, even on a file
+    /// the child may write, and its timestamps can (Mesa's cache does).
+    #[test]
+    fn a_confined_child_cannot_change_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = super::imp::metadata_filter();
+        for nr in [libc::SYS_fchmod, libc::SYS_fchownat, libc::SYS_setxattr, 469] {
+            assert_eq!(run(&f, nr as u32, 0, 0), libc::SECCOMP_RET_ERRNO | libc::EACCES as u32, "syscall {nr}");
+        }
+        for nr in [libc::SYS_openat, libc::SYS_utimensat, libc::SYS_ioctl, libc::SYS_getxattr] {
+            assert_eq!(run(&f, nr as u32, 0, 0), libc::SECCOMP_RET_ALLOW, "syscall {nr}");
+        }
+        let file = std::env::temp_dir().join(format!("yasdig-mode-{}", std::process::id()));
+        std::fs::write(&file, "mine").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let sh = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script, "sh"]).arg(&file).stderr(std::process::Stdio::null());
+            apply(&mut cmd, None, true);
+            cmd.status().unwrap().success()
+        };
+        assert!(!sh("chmod 644 \"$1\""));
+        assert!(sh("touch \"$1\""));
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Typing into the terminal yasdig was started from is refused, and no
+    /// other ioctl is: the GPU driver lives on them.
+    #[test]
+    fn the_filter_refuses_typing_into_a_terminal() {
+        let a = FILTER[1].k;
+        let deny = libc::SECCOMP_RET_ERRNO | libc::EACCES as u32;
+        for f in [&FILTER, &FILTER_LOCAL] {
+            let ioctl = |request: u32| run2(f, libc::SYS_ioctl as u32, a, 0, request);
+            assert_eq!(ioctl(libc::TIOCSTI as u32), deny);
+            assert_eq!(ioctl(libc::TIOCLINUX as u32), deny);
+            // TCGETS, and a DRM request (`DRM_IOCTL_VERSION`).
+            for ok in [libc::TCGETS as u32, 0xc040_6400] {
+                assert_eq!(ioctl(ok), libc::SECCOMP_RET_ALLOW, "ioctl {ok:#x}");
+            }
+        }
+    }
+
+    /// Against the real kernel: one run can't leave a symlink that opens its
+    /// target to the next, neither inside a root nor in place of one, and a
+    /// device node that isn't on the list can't be opened to write.
+    #[test]
+    fn a_confined_child_cannot_widen_the_next_run() {
+        if super::imp::landlock::abi() == 0 {
+            eprintln!("skipped: this kernel has no Landlock");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("yasdig-widen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["work", "models/video", "home"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::write(base.join("home/bashrc"), "mine").unwrap();
+        let roots = ["work", "models", "models/video"].map(|d| super::Root { path: base.join(d), write: true });
+        let sh = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]).current_dir(&base).stderr(std::process::Stdio::null());
+            super::imp::confine(cmd, &roots, true).unwrap().status().unwrap().success()
+        };
+        assert!(!sh("ln -s ../home work/x"), "no link inside a root");
+        assert!(sh("rmdir models/video"), "a nested root is inside a writable one");
+        assert!(!sh("ln -s ../home models/video"), "no link in place of a root");
+        assert!(!sh("ln home/bashrc work/h"), "no hard link to a file outside");
+        assert!(!sh("echo x >> home/bashrc"), "the next run is no wider");
+        assert_eq!(std::fs::read_to_string(base.join("home/bashrc")).unwrap(), "mine");
+        // Any user may write /dev/tty by its mode; without a terminal the open
+        // fails anyway, so /dev/uinput and /dev/fuse are tried where they open.
+        for dev in ["/dev/uinput", "/dev/fuse", "/dev/tty"] {
+            if std::fs::OpenOptions::new().read(true).write(true).open(dev).is_ok() {
+                assert!(!sh(&format!("exec 3<>{dev}")), "{dev} stays shut");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// With the local-connections rule lifted (`Settings::sandbox_block_local`
-    /// off) the filter differs in `connect` alone.
+    /// off) the filter differs in `connect` and local datagrams alone.
     #[test]
     fn lifting_the_local_rule_allows_connect_and_nothing_else() {
         let a = FILTER[1].k;
@@ -1124,7 +1308,7 @@ mod tests {
         assert_eq!(run(&FILTER_LOCAL, libc::SYS_connect as u32, a, 3), libc::SECCOMP_RET_ALLOW);
         for (nr, arg) in [
             (libc::SYS_socket, libc::AF_INET),
-            (libc::SYS_socket, libc::AF_UNIX),
+            (libc::SYS_socket, libc::AF_NETLINK),
             (libc::SYS_socketpair, libc::AF_INET6),
             (libc::SYS_io_uring_setup, 0),
             (libc::SYS_openat, 0),

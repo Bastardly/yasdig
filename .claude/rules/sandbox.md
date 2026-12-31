@@ -17,18 +17,27 @@ run sd-cli too) or `YASDIG_NO_SANDBOX=1`; messages name the file
   them with it. **And Landlock, writes only** (`imp::landlock`): the ruleset is made
   in the parent per spawn (it allocates) and entered in `pre_exec` before the
   filter. Writable: the `write` roots, symlinked folders under them (`linked_dirs`,
-  three levels), `/dev` (open only) and `/dev/shm`. Reads are deliberately open (a
+  three levels), the device nodes `landlock::devices` names (open only) and
+  `/dev/shm`. **Never all of `/dev`** (`/dev/uinput` is a keyboard, `/dev/pts` the
+  person's terminals; the filter refuses `TIOCSTI`/`TIOCLINUX` too, since stdin is
+  one), **and never `MAKE_SYM`**: `linked_dirs`, `allow` and yasdig's own writes
+  follow links, so a planted one opens its target to the next run. A GPU that
+  needs another node goes on that list. Reads are deliberately open (a
   driver's ICDs and configs differ per distro). **A new place a child writes must
   be under a root** — as on Windows; `XDG_CACHE_HOME`/`MESA_SHADER_CACHE_DIR` are
   pointed at `work/gpu-cache/` for that. Best effort: no Landlock in the kernel
-  means the network block alone, and `doctor` says which. **The filter refuses
-  every `connect`** (the session D-Bus is a path-named `AF_UNIX` socket, and
+  means the network block alone, and `doctor` says which. A kernel that has it but
+  refuses the ruleset stops the run. **A second filter refuses `chmod`, `chown` and
+  xattrs** (`METADATA`; Landlock doesn't cover them), not timestamps: RADV imports
+  `utime` for its cache. **The filter refuses
+  every `connect`, and `AF_UNIX` datagram sockets (`sendto` needs no `connect`)** (the session D-Bus is a path-named `AF_UNIX` socket, and
   systemd behind it starts programs outside); `socket`/`bind` on `AF_UNIX` and
   `AF_NETLINK` stay for libudev. A driver that needs to connect loses the card:
   `sd::NO_GPU` is watched on Linux too and stops the run, naming
   `Settings::sandbox_block_local` (page-level, Settings → General → Advanced, read
   per spawn and passed to `confine`): off swaps in `FILTER_LOCAL`, the same filter
-  with instruction 7's jumps falling through, so offsets are shared.
+  with instruction 7's jumps falling through and 11's going to ALLOW, so the other
+  offsets are shared.
 - **Windows**: an AppContainer (`yasdig.sd-cli`, zero capabilities). `confine`
   rewrites the command into `yasdig.exe sandbox-run <sd-cli> <args…>`, since std
   can't pass process attributes on stable; **the `sandbox::HELPER` dispatch must
@@ -45,5 +54,5 @@ run sd-cli too) or `YASDIG_NO_SANDBOX=1`; messages name the file
 - **Enforcement is the firewall's filtering engine**, which a third-party firewall
   can replace, so the first spawn of a run checks it (`sandbox::probe`: `curl.exe`
   inside against our loopback port; a connection that *arrives* refuses every
-  run). `NO_GPU` (`ggml_vulkan: No devices found.`) under the container stops the
+  run, and one that couldn't be tried is a warning at start and in `doctor`). `NO_GPU` (`ggml_vulkan: No devices found.`) under the container stops the
   run, or sd.cpp would quietly fall back to the CPU.
