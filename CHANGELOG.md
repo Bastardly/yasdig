@@ -3,6 +3,22 @@
 What changed in each release of yasdig. Each release's executables are on the
 [Releases page](https://github.com/Bastardly/yasdig/releases).
 
+## 0.18.1 — 2026-12-31
+
+### Security
+
+- **A stronger sandbox on Linux.** sd-cli and the Assistant's model run in a sandbox, so
+  a booby-trapped model file can't harm the rest of your computer. Two gaps could have
+  let one out; both are closed, and updating is recommended. The sandboxed programs can
+  no longer create symlinks, and can open only the graphics card's devices and a few
+  basic ones for writing. Model folders you linked yourself still work.
+- They also can't type into the terminal Yasdig was started from, send messages to
+  local services, or change a file's permissions or owner.
+- **If the sandbox's file rules can't be set up** on a Linux that supports them, the run
+  stops and says why, instead of going on without them.
+- **On Windows**, Yasdig now warns at startup when it couldn't check that the sandbox's
+  network block works.
+
 ## 0.18.0 — 2026-12-30
 
 ### Added
